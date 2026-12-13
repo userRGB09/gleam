@@ -1,0 +1,566 @@
+// Gleam Media Player — interface logic.
+"use strict";
+
+const T = window.__TAURI__;
+const invoke = (cmd, args) => T.core.invoke(cmd, args);
+const listen = (ev, fn) => T.event.listen(ev, fn);
+const $ = (id) => document.getElementById(id);
+
+const S = {
+  tracks: [], byId: new Map(),
+  view: "list", source: "music", tab: "library", query: "",
+  status: { state: "stopped" }, lastTrack: null, queue: [],
+  settings: null, viz: "bars", seeking: false,
+};
+
+// ------------------------------------------------------------ helpers
+function fmt(sec) {
+  if (!isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+}
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+const artistOf = (t) => t.album_artist || t.artist;
+function stars(n) {
+  let h = "";
+  for (let i = 1; i <= 5; i++) h += `<span class="star${i <= n ? " on" : ""}">★</span>`;
+  return h;
+}
+async function pickFolders(multiple = true) {
+  try {
+    const r = await invoke("plugin:dialog|open", { options: { directory: true, multiple } });
+    if (!r) return [];
+    return Array.isArray(r) ? r : [r];
+  } catch (e) {
+    console.error(e);
+    return [];
+  }
+}
+
+// lazy artwork
+const artCache = new Map();
+async function artFor(id, size) {
+  const k = id + ":" + size;
+  if (artCache.has(k)) return artCache.get(k);
+  const p = invoke("artwork", { id, size }).catch(() => null);
+  artCache.set(k, p);
+  return p;
+}
+const artObserver = new IntersectionObserver((entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    const el = e.target;
+    artObserver.unobserve(el);
+    artFor(+el.dataset.art, +(el.dataset.size || 160)).then((url) => {
+      if (url) {
+        const img = document.createElement("img");
+        img.className = el.className.replace(" ph", "");
+        img.src = url;
+        img.alt = "";
+        el.replaceWith(img);
+      }
+    });
+  }
+}, { rootMargin: "300px" });
+function coverPh(id, size = 160) {
+  return `<div class="cover ph" data-art="${id}" data-size="${size}">♪</div>`;
+}
+function observeCovers(root) {
+  root.querySelectorAll("[data-art]").forEach((el) => artObserver.observe(el));
+}
+
+// ------------------------------------------------------------ library data
+async function loadTracks() {
+  S.tracks = await invoke("get_tracks");
+  S.byId = new Map(S.tracks.map((t) => [t.id, t]));
+  render();
+  renderHome();
+  renderQueue();
+  updateStatusBar();
+}
+
+function visibleTracks() {
+  let list = S.tracks;
+  const q = S.query.trim().toLowerCase();
+  if (q) {
+    list = list.filter((t) =>
+      (t.title + " " + t.artist + " " + t.album + " " + t.album_artist + " " + t.genre).toLowerCase().includes(q));
+  }
+  if (S.source === "recent") list = [...list].sort((a, b) => b.added - a.added).slice(0, 200);
+  else if (S.source === "top") list = list.filter((t) => t.rating >= 4).sort((a, b) => b.rating - a.rating);
+  else if (S.source === "played") list = list.filter((t) => t.plays > 0).sort((a, b) => b.plays - a.plays).slice(0, 100);
+  return list;
+}
+
+function groupAlbums(list) {
+  const groups = [];
+  const index = new Map();
+  for (const t of list) {
+    const k = artistOf(t) + "\u0001" + t.album;
+    let g = index.get(k);
+    if (!g) {
+      g = { key: k, artist: artistOf(t), album: t.album, year: t.year, genre: t.genre, tracks: [] };
+      index.set(k, g);
+      groups.push(g);
+    }
+    g.tracks.push(t);
+    if (t.year > g.year) g.year = t.year;
+  }
+  return groups;
+}
+
+// ------------------------------------------------------------ rendering
+const SOURCE_NAMES = { music: "All Music", recent: "Recently Added", top: "Top Rated", played: "Most Played" };
+
+function render() {
+  const list = visibleTracks();
+  const el = $("lib-content");
+  $("crumb").innerHTML = `Library <b>›</b> Music <b>›</b> <strong>${esc(SOURCE_NAMES[S.source] || "All Music")}</strong>`;
+  S.visible = list;
+
+  if (!S.tracks.length) {
+    el.innerHTML = `<div class="empty-state"><div class="es-title">Add your music</div>
+      <p>Gleam watches your music folders and shows everything here. Choose the folders where your music lives.</p>
+      <button class="obtn" id="es-add">Choose Music Folders…</button></div>`;
+    $("es-add").onclick = openSettings;
+    return;
+  }
+  if (!list.length) {
+    el.innerHTML = `<div class="empty-state"><div class="es-title">Nothing here yet</div><p>No songs match.</p></div>`;
+    return;
+  }
+
+  if (S.view === "grid") {
+    const groups = groupAlbums(list);
+    el.innerHTML = `<div class="album-grid">${groups.map((g, i) => `
+      <div class="tile" data-g="${i}" title="${esc(g.album)}">${coverPh(g.tracks[0].id, 300)}
+        <div class="tt">${esc(g.album)}</div><div class="ta">${esc(g.artist)}</div></div>`).join("")}</div>`;
+    el.querySelectorAll(".tile").forEach((tile) => {
+      tile.ondblclick = () => {
+        const g = groups[+tile.dataset.g];
+        playIds(g.tracks.map((t) => t.id), 0);
+      };
+    });
+  } else if (S.source === "music" && !S.query) {
+    const groups = groupAlbums(list);
+    let lastArtist = null;
+    el.innerHTML = groups.map((g) => {
+      const head = g.artist !== lastArtist ? `<div class="group-h">${esc(g.artist)}</div>` : "";
+      lastArtist = g.artist;
+      return `<div class="group">${head}<div class="group-b">
+        <div class="group-info">${coverPh(g.tracks[0].id)}
+          <div><b>${esc(g.album)}</b><br>${esc(g.artist)}<br><span class="muted">${esc(g.genre)}${g.year ? "<br>" + g.year : ""}</span></div></div>
+        ${trackTable(g.tracks, false)}</div></div>`;
+    }).join("");
+  } else {
+    el.innerHTML = trackTable(list, true);
+  }
+  observeCovers(el);
+  bindRows(el);
+  markPlaying();
+}
+
+function trackTable(tracks, flat) {
+  const head = flat
+    ? `<tr><th class="c-n">#</th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`
+    : `<tr><th class="c-n">#</th><th>Title</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`;
+  const rows = tracks.map((t, i) => flat
+    ? `<tr data-id="${t.id}"><td>${i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
+    : `<tr data-id="${t.id}"><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
+  return `<table class="t"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+}
+
+function bindRows(root) {
+  root.querySelectorAll("tr[data-id]").forEach((tr) => {
+    tr.onclick = () => {
+      root.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
+      tr.classList.add("sel");
+    };
+    tr.ondblclick = () => {
+      const ids = S.visible.map((t) => t.id);
+      playIds(ids, ids.indexOf(+tr.dataset.id));
+    };
+  });
+}
+
+function markPlaying() {
+  const id = S.status.track_id;
+  document.querySelectorAll("tr.playing").forEach((r) => r.classList.remove("playing"));
+  if (id != null) document.querySelectorAll(`tr[data-id="${id}"]`).forEach((r) => r.classList.add("playing"));
+  document.querySelectorAll("#queue li").forEach((li, i) => li.classList.toggle("playing", i === S.status.index && id != null));
+}
+
+function renderHome() {
+  const albums = groupAlbums([...S.tracks].sort((a, b) => b.added - a.added)).slice(0, 12);
+  $("home-recent").innerHTML = albums.map((g) => `<div class="tile">${coverPh(g.tracks[0].id, 220)}
+    <div class="tt">${esc(g.album)}</div><div class="ta">${esc(g.artist)}</div></div>`).join("");
+  $("home-recent").querySelectorAll(".tile").forEach((tile, i) => {
+    tile.ondblclick = () => playIds(albums[i].tracks.map((t) => t.id), 0);
+  });
+  observeCovers($("home-recent"));
+  const top = [...S.tracks].filter((t) => t.plays > 0).sort((a, b) => b.plays - a.plays).slice(0, 8);
+  $("home-top").innerHTML = top.length
+    ? top.map((t) => `<li><span><b>${esc(t.title)}</b><br><span class="muted">${esc(t.artist)}</span></span></li>`).join("")
+    : `<li class="muted" style="list-style:none">Play some music and your favorites show up here.</li>`;
+  const nAlbums = groupAlbums(S.tracks).length;
+  $("hero-title").textContent = S.tracks.length ? "Your Library" : "Welcome to Gleam";
+  $("hero-sub").textContent = S.tracks.length
+    ? `${S.tracks.length.toLocaleString()} songs across ${nAlbums.toLocaleString()} albums.`
+    : "Choose your music folders to get started.";
+}
+
+async function renderQueue() {
+  S.queue = await invoke("queue");
+  let total = 0;
+  $("queue").innerHTML = S.queue.map((id) => {
+    const t = S.byId.get(id);
+    if (!t) return "";
+    total += t.duration;
+    return `<li><span>${esc(t.title)}<br><span class="qa">${esc(t.artist)}</span></span><span class="qa">${fmt(t.duration)}</span></li>`;
+  }).join("");
+  $("queue-total").textContent = S.queue.length ? `${S.queue.length} songs · ${fmt(total)}` : "Double-click a song to start playing.";
+  $("queue").querySelectorAll("li").forEach((li, i) => (li.ondblclick = () => playIds(S.queue, i)));
+  markPlaying();
+}
+
+function updateStatusBar() {
+  const secs = S.tracks.reduce((a, t) => a + t.duration, 0);
+  const days = secs / 86400;
+  const len = days >= 1 ? `${days.toFixed(1)} days` : `${(secs / 3600).toFixed(1)} hours`;
+  $("status-mid").textContent = `${S.tracks.length.toLocaleString()} songs, ${len}`;
+}
+
+// ------------------------------------------------------------ playback
+async function playIds(ids, start) {
+  if (!ids.length) return;
+  try {
+    await invoke("play", { ids, start: Math.max(0, start) });
+  } catch (e) {
+    $("status-left").textContent = String(e);
+  }
+  setTimeout(renderQueue, 150);
+}
+
+async function pollStatus() {
+  try {
+    const st = await invoke("status");
+    S.status = st;
+    const t = st.track_id != null ? S.byId.get(st.track_id) : null;
+    // SVG elements have no .hidden property, so set the attribute itself
+    $("ico-play").toggleAttribute("hidden", st.state === "playing");
+    $("ico-pause").toggleAttribute("hidden", st.state !== "playing");
+    $("btn-play").setAttribute("aria-label", st.state === "playing" ? "Pause" : "Play");
+    if (t) {
+      $("lcd-title").textContent = t.title;
+      $("lcd-sub").textContent = `${t.artist} — ${t.album}`;
+      $("lcd-pos").textContent = fmt(st.position);
+      $("lcd-left").textContent = "-" + fmt(Math.max(0, (st.duration || t.duration) - st.position));
+      if (!S.seeking) $("seek").value = st.duration ? Math.round((st.position / st.duration) * 1000) : 0;
+    }
+    if (st.error) $("status-left").textContent = st.error;
+    if (st.track_id !== S.lastTrack) {
+      S.lastTrack = st.track_id;
+      onTrackChanged(t);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function onTrackChanged(t) {
+  markPlaying();
+  if (!t) return;
+  $("np-title").textContent = t.title;
+  $("np-artist").textContent = t.artist;
+  $("np-meta").textContent = [t.album, t.year || "", t.genre].filter(Boolean).join(" · ");
+  renderStars(t);
+  const big = await artFor(t.id, 600);
+  const small = await artFor(t.id, 300);
+  $("np-art").hidden = !big;
+  $("np-art-empty").hidden = !!big;
+  if (big) {
+    $("np-art").src = big;
+    $("np-reflect").style.backgroundImage = `url(${big})`;
+  } else {
+    $("np-reflect").style.backgroundImage = "";
+  }
+  $("side-art").hidden = !small;
+  $("side-art-empty").hidden = !!small;
+  if (small) $("side-art").src = small;
+}
+
+function renderStars(t) {
+  const box = $("np-stars");
+  box.innerHTML = "";
+  for (let i = 1; i <= 5; i++) {
+    const b = document.createElement("button");
+    b.textContent = "★";
+    b.className = i <= t.rating ? "on" : "";
+    b.setAttribute("aria-label", `${i} star${i > 1 ? "s" : ""}`);
+    b.onclick = async () => {
+      const n = t.rating === i ? 0 : i;
+      await invoke("set_rating", { id: t.id, stars: n });
+      t.rating = n;
+      renderStars(t);
+      render();
+    };
+    box.appendChild(b);
+  }
+}
+
+// ------------------------------------------------------------ visualizers
+const viz = { canvas: null, ctx: null, prev: [], peaks: [], level: 0, angle: 0, last: 0 };
+
+function vizLoop(ts) {
+  requestAnimationFrame(vizLoop);
+  if (S.tab !== "nowplaying") return;
+  if (ts - viz.last < 33) return; // ~30 fps
+  viz.last = ts;
+  const c = viz.canvas;
+  const w = c.clientWidth, h = c.clientHeight;
+  if (!w || !h) return;
+  const dpr = window.devicePixelRatio || 1;
+  if (c.width !== w * dpr || c.height !== h * dpr) {
+    c.width = w * dpr;
+    c.height = h * dpr;
+  }
+  const playing = S.status.state === "playing";
+  const fetch = playing ? invoke("viz", { bands: 48 }) : Promise.resolve(null);
+  fetch.then((f) => drawViz(f, w, h, dpr)).catch(() => {});
+}
+
+function vizColors() {
+  const cs = getComputedStyle(document.documentElement);
+  return { o: cs.getPropertyValue("--orange").trim(), hi: cs.getPropertyValue("--orange-hi").trim() };
+}
+
+function drawViz(frame, w, h, dpr) {
+  const ctx = viz.ctx;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const n = 48;
+  const target = frame ? frame.bands : new Array(n).fill(0);
+  for (let i = 0; i < n; i++) {
+    const p = viz.prev[i] || 0;
+    const v = target[i] || 0;
+    viz.prev[i] = v > p ? p + (v - p) * 0.6 : p * 0.85; // fast attack, slow fall
+    viz.peaks[i] = Math.max((viz.peaks[i] || 0) - 0.012, viz.prev[i]);
+  }
+  viz.level = frame ? viz.level * 0.7 + frame.level * 0.3 : viz.level * 0.9;
+  const { o, hi } = vizColors();
+
+  if (S.viz === "wave") {
+    const wave = frame ? frame.wave : [];
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = o;
+    ctx.shadowColor = hi;
+    ctx.shadowBlur = 12;
+    ctx.beginPath();
+    for (let i = 0; i < 256; i++) {
+      const x = (i / 255) * w;
+      const y = h / 2 + (wave[i] || 0) * h * 0.42;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    return;
+  }
+
+  if (S.viz === "sunrays") {
+    const cx = w / 2, cy = h * 0.98;
+    viz.angle += 0.002 + viz.level * 0.01;
+    const R = Math.min(w * 0.55, h * 1.6);
+    for (let i = 0; i < n; i++) {
+      const a = Math.PI + (i + 0.5) / n * Math.PI + Math.sin(viz.angle + i) * 0.01;
+      const len = R * (0.25 + viz.prev[i] * 0.85);
+      const g = ctx.createLinearGradient(cx, cy, cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+      g.addColorStop(0, hi);
+      g.addColorStop(1, "rgba(247,147,30,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a - 0.025) * len, cy + Math.sin(a - 0.025) * len);
+      ctx.lineTo(cx + Math.cos(a + 0.025) * len, cy + Math.sin(a + 0.025) * len);
+      ctx.closePath();
+      ctx.fill();
+    }
+    const sr = 30 + viz.level * 60;
+    const sg = ctx.createRadialGradient(cx, cy, 0, cx, cy, sr * 2.2);
+    sg.addColorStop(0, "rgba(255,230,190,.95)");
+    sg.addColorStop(0.4, hi);
+    sg.addColorStop(1, "rgba(247,147,30,0)");
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, sr * 2.2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  // bars (default), with a soft reflection
+  const gap = 3;
+  const bw = (w - gap * (n - 1)) / n;
+  const base = h * 0.78;
+  for (let i = 0; i < n; i++) {
+    const x = i * (bw + gap);
+    const bh = Math.max(2, viz.prev[i] * base * 0.95);
+    const g = ctx.createLinearGradient(0, base - bh, 0, base);
+    g.addColorStop(0, hi);
+    g.addColorStop(1, o);
+    ctx.fillStyle = g;
+    ctx.fillRect(x, base - bh, bw, bh);
+    ctx.fillStyle = o;
+    ctx.fillRect(x, base - viz.peaks[i] * base * 0.95 - 4, bw, 2);
+    ctx.globalAlpha = 0.18;
+    ctx.fillRect(x, base + 2, bw, Math.min(bh * 0.35, h - base - 2));
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ------------------------------------------------------------ navigation
+function showTab(tab) {
+  S.tab = tab;
+  document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+  for (const v of ["home", "library", "nowplaying", "sync"]) $("v-" + v).hidden = v !== tab;
+  document.querySelectorAll(".src").forEach((b) => {
+    const s = b.dataset.src;
+    b.classList.toggle("on", (tab === "library" && s === S.source) || (tab !== "library" && s === tab));
+  });
+}
+
+function showSource(src) {
+  if (src === "home" || src === "sync") return showTab(src);
+  S.source = src;
+  showTab("library");
+  render();
+}
+
+// ------------------------------------------------------------ settings
+let draft = null;
+async function openSettings() {
+  draft = JSON.parse(JSON.stringify(S.settings || (await invoke("get_settings"))));
+  fillSettings();
+  $("settings").hidden = false;
+}
+function fillSettings() {
+  $("set-folders").innerHTML = draft.folders.map((f, i) =>
+    `<li><span title="${esc(f)}">${esc(f)}</span><button class="sbtn" data-rm="${i}">Remove</button></li>`).join("")
+    || `<li><span class="muted">No folders yet</span></li>`;
+  $("set-folders").querySelectorAll("[data-rm]").forEach((b) => (b.onclick = () => {
+    draft.folders.splice(+b.dataset.rm, 1);
+    fillSettings();
+  }));
+  document.querySelectorAll('input[name=mode]').forEach((r) => (r.checked = r.value === draft.mode));
+  document.querySelectorAll('input[name=skin]').forEach((r) => (r.checked = r.value === draft.skin));
+  $("set-org-folder").textContent = draft.organize_folder;
+}
+function applySkin(skin) {
+  document.documentElement.dataset.skin = skin === "sunmetal" ? "sunmetal" : "classic";
+}
+
+// ------------------------------------------------------------ wiring
+function wire() {
+  $("btn-play").onclick = () => invoke("transport", { action: "toggle" });
+  $("btn-next").onclick = () => invoke("transport", { action: "next" });
+  $("btn-prev").onclick = () => invoke("transport", { action: "prev" });
+  $("volume").oninput = (e) => invoke("set_volume", { volume: e.target.value / 100 });
+  $("seek").onpointerdown = () => (S.seeking = true);
+  $("seek").onchange = (e) => {
+    const d = S.status.duration || 0;
+    invoke("seek", { secs: (e.target.value / 1000) * d });
+    setTimeout(() => (S.seeking = false), 300);
+  };
+  $("view-list").onclick = () => { S.view = "list"; $("view-list").classList.add("on"); $("view-grid").classList.remove("on"); render(); };
+  $("view-grid").onclick = () => { S.view = "grid"; $("view-grid").classList.add("on"); $("view-list").classList.remove("on"); render(); };
+  let qt;
+  $("search").oninput = (e) => {
+    clearTimeout(qt);
+    qt = setTimeout(() => { S.query = e.target.value; if (S.tab !== "library") showTab("library"); render(); }, 180);
+  };
+  document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+  document.querySelectorAll(".src").forEach((b) => (b.onclick = () => showSource(b.dataset.src)));
+  document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => showSource(b.dataset.goto)));
+  document.querySelectorAll(".viz-pick button").forEach((b) => (b.onclick = () => setViz(b.dataset.viz)));
+
+  const addMusic = async () => {
+    const paths = await pickFolders(true);
+    if (paths.length) {
+      const n = await invoke("add_music", { paths });
+      $("status-left").textContent = `Adding ${n} item${n === 1 ? "" : "s"}…`;
+    }
+  };
+  $("btn-add").onclick = addMusic;
+  $("ql-add").onclick = addMusic;
+  $("btn-rescan").onclick = () => invoke("rescan");
+  $("ql-settings").onclick = openSettings;
+  $("btn-settings").onclick = openSettings;
+  const shuffle = () => {
+    const ids = S.tracks.map((t) => t.id);
+    for (let i = ids.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+    playIds(ids, 0);
+  };
+  $("hero-play").onclick = shuffle;
+  $("ql-shuffle").onclick = shuffle;
+
+  $("set-add-folder").onclick = async () => {
+    for (const p of await pickFolders(true)) if (!draft.folders.includes(p)) draft.folders.push(p);
+    fillSettings();
+  };
+  $("set-org-change").onclick = async () => {
+    const [p] = await pickFolders(false);
+    if (p) { draft.organize_folder = p; fillSettings(); }
+  };
+  document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = () => (draft.mode = r.value)));
+  document.querySelectorAll('input[name=skin]').forEach((r) => (r.onchange = () => { draft.skin = r.value; applySkin(r.value); }));
+  $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); };
+  $("set-save").onclick = async () => {
+    await invoke("save_settings", { settings: draft });
+    S.settings = draft;
+    $("settings").hidden = true;
+  };
+
+  document.addEventListener("keydown", (e) => {
+    if (e.target.tagName === "INPUT") return;
+    if (e.code === "Space") { e.preventDefault(); invoke("transport", { action: "toggle" }); }
+    else if (e.code === "ArrowRight" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "next" });
+    else if (e.code === "ArrowLeft" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "prev" });
+  });
+}
+
+function setViz(v) {
+  S.viz = v;
+  document.querySelectorAll(".viz-pick button").forEach((b) => b.classList.toggle("on", b.dataset.viz === v));
+  if (S.settings && S.settings.visualizer !== v) {
+    S.settings.visualizer = v;
+    invoke("save_settings", { settings: S.settings });
+  }
+}
+
+async function main() {
+  wire();
+  viz.canvas = $("viz");
+  viz.ctx = viz.canvas.getContext("2d");
+  S.settings = await invoke("get_settings");
+  applySkin(S.settings.skin);
+  $("volume").value = Math.round((S.settings.volume ?? 0.8) * 100);
+  setViz(S.settings.visualizer || "bars");
+  showTab("library");
+
+  listen("scan-progress", (e) => {
+    $("status-mid").textContent = `Looking for music… ${e.payload.toLocaleString()} files checked`;
+  });
+  listen("library-changed", (e) => {
+    const r = e.payload;
+    const parts = [];
+    if (r.added) parts.push(`${r.added} added`);
+    if (r.removed) parts.push(`${r.removed} removed`);
+    $("status-left").textContent = parts.length ? parts.join(", ") : "";
+    loadTracks();
+  });
+  listen("track-changed", () => setTimeout(renderQueue, 50));
+
+  await loadTracks();
+  setInterval(pollStatus, 250);
+  requestAnimationFrame(vizLoop);
+}
+
+main();

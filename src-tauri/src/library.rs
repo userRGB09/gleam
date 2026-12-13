@@ -1,0 +1,214 @@
+//! Finding music: scanning folders, reading tags, watching for changes and
+//! (in "organize" mode) copying music into Gleam's own folder.
+
+use crate::db::{self, Track};
+use lofty::prelude::*;
+use lofty::probe::Probe;
+use lofty::tag::ItemKey;
+use parking_lot::Mutex;
+use rusqlite::Connection;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const AUDIO_EXT: &[&str] = &[
+    "mp3", "m4a", "m4b", "aac", "mp4", "flac", "ogg", "oga", "opus", "wav", "aif", "aiff", "alac",
+];
+
+pub fn is_audio(p: &Path) -> bool {
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name.starts_with("._") || name.starts_with('.') {
+        return false; // macOS resource forks and hidden files
+    }
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| AUDIO_EXT.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+fn mtime_of(p: &Path) -> i64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Read one file's tags. Missing tags fall back to the file and folder names.
+pub fn read_track(p: &Path) -> Track {
+    let mut t = Track {
+        path: p.to_string_lossy().into_owned(),
+        added: now(),
+        ..Default::default()
+    };
+    if let Ok(tagged) = Probe::open(p).and_then(|pr| pr.read()) {
+        t.duration = tagged.properties().duration().as_secs_f64();
+        if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+            t.title = tag.title().map(|s| s.trim().to_string()).unwrap_or_default();
+            t.artist = tag.artist().map(|s| s.trim().to_string()).unwrap_or_default();
+            t.album = tag.album().map(|s| s.trim().to_string()).unwrap_or_default();
+            t.genre = tag.genre().map(|s| s.trim().to_string()).unwrap_or_default();
+            t.year = tag.year().unwrap_or(0) as i64;
+            t.track = tag.track().unwrap_or(0) as i64;
+            t.disc = tag.disk().unwrap_or(0) as i64;
+            t.album_artist = tag
+                .get_string(&ItemKey::AlbumArtist)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+        }
+    }
+    if t.title.is_empty() {
+        t.title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+    if t.album.is_empty() {
+        t.album = p
+            .parent()
+            .and_then(|d| d.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+    }
+    if t.artist.is_empty() {
+        t.artist = "Unknown Artist".into();
+    }
+    t
+}
+
+#[derive(Clone, Copy, Default, serde::Serialize)]
+pub struct ScanResult {
+    pub added: usize,
+    pub updated: usize,
+    pub removed: usize,
+    pub total: usize,
+}
+
+/// Bring the database in line with the folders: add new files, re-read
+/// changed ones, forget files that are gone. `progress` gets the number of
+/// files looked at so far.
+pub fn scan(db: &Mutex<Connection>, folders: &[String], progress: &dyn Fn(usize)) -> ScanResult {
+    let mut res = ScanResult::default();
+    let mut seen = std::collections::HashSet::new();
+    let mut n = 0usize;
+    for folder in folders {
+        for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(Result::ok) {
+            let p = entry.path();
+            if !entry.file_type().is_file() || !is_audio(p) {
+                continue;
+            }
+            n += 1;
+            if n % 50 == 0 {
+                progress(n);
+            }
+            let ps = p.to_string_lossy().into_owned();
+            seen.insert(ps.clone());
+            let mt = mtime_of(p);
+            let known = { let c = db.lock(); db::known_mtime(&c, &ps) };
+            if known == Some(mt) {
+                continue;
+            }
+            let t = read_track(p); // slow part: done without holding the lock
+            let c = db.lock();
+            if db::upsert(&c, &t, mt).is_ok() {
+                if known.is_some() { res.updated += 1 } else { res.added += 1 }
+            }
+        }
+    }
+    // Forget files that disappeared, but only from folders that are still
+    // reachable (an unplugged drive shouldn't empty the library).
+    let reachable: Vec<&String> = folders.iter().filter(|f| Path::new(f).exists()).collect();
+    let c = db.lock();
+    if let Ok(paths) = db::all_paths(&c) {
+        for p in paths {
+            let in_reachable = reachable.iter().any(|f| p.starts_with(f.as_str()));
+            let in_any = folders.iter().any(|f| p.starts_with(f.as_str()));
+            if (!in_any || in_reachable) && !seen.contains(&p) {
+                let _ = db::remove_path(&c, &p);
+                res.removed += 1;
+            }
+        }
+    }
+    res.total = seen.len();
+    progress(n);
+    res
+}
+
+/// Copy files into the organize folder as Artist/Album/NN Title.ext.
+/// Returns the new paths.
+pub fn organize_copy(files: &[PathBuf], dest_root: &Path) -> Vec<PathBuf> {
+    let clean = |s: &str| -> String {
+        let s: String = s
+            .chars()
+            .map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c })
+            .collect();
+        let s = s.trim().trim_matches('.').to_string();
+        if s.is_empty() { "Unknown".into() } else { s.chars().take(80).collect() }
+    };
+    let mut out = vec![];
+    for f in files {
+        let t = read_track(f);
+        let artist = if t.album_artist.is_empty() { &t.artist } else { &t.album_artist };
+        let dir = dest_root.join(clean(artist)).join(clean(&t.album));
+        let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("mp3");
+        let name = if t.track > 0 {
+            format!("{:02} {}.{}", t.track, clean(&t.title), ext)
+        } else {
+            format!("{}.{}", clean(&t.title), ext)
+        };
+        let dst = dir.join(name);
+        if dst.exists() {
+            out.push(dst);
+            continue;
+        }
+        if std::fs::create_dir_all(&dir).is_ok() && std::fs::copy(f, &dst).is_ok() {
+            out.push(dst);
+        }
+    }
+    out
+}
+
+/// Expand files and folders into a list of audio files.
+pub fn collect_audio(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut v = vec![];
+    for p in paths {
+        if p.is_dir() {
+            for e in walkdir::WalkDir::new(p).into_iter().filter_map(Result::ok) {
+                if e.file_type().is_file() && is_audio(e.path()) {
+                    v.push(e.path().to_path_buf());
+                }
+            }
+        } else if is_audio(p) {
+            v.push(p.clone());
+        }
+    }
+    v
+}
+
+/// Watch the folders; call `changed` (debounced, from a background thread)
+/// when files appear, change or disappear.
+pub fn watch(folders: &[String], changed: Arc<dyn Fn() + Send + Sync>) -> Option<notify::RecommendedWatcher> {
+    use notify::{RecursiveMode, Watcher};
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut w = notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+        if let Ok(ev) = ev {
+            if ev.paths.iter().any(|p| is_audio(p) || p.is_dir()) {
+                let _ = tx.send(());
+            }
+        }
+    })
+    .ok()?;
+    for f in folders {
+        let _ = w.watch(Path::new(f), RecursiveMode::Recursive);
+    }
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            // wait for 2 quiet seconds so a big copy triggers one rescan
+            while rx.recv_timeout(Duration::from_secs(2)).is_ok() {}
+            changed();
+        }
+    });
+    Some(w)
+}

@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en" data-skin="classic">
+<head>
+<meta charset="utf-8">
+<title>Gleam Media Player</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- toolbar: transport, display, views, search -->
+  <header class="toolbar">
+    <div class="transport">
+      <button class="rbtn" id="btn-prev" aria-label="Previous">
+        <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true"><path d="M1.5 1v10M12.5 1L4 6l8.5 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="rbtn big" id="btn-play" aria-label="Play">
+        <svg id="ico-play" width="16" height="18" viewBox="0 0 16 18" aria-hidden="true"><path d="M3 1.5v15L15 9z" fill="#fff"/></svg>
+        <svg id="ico-pause" width="16" height="18" viewBox="0 0 16 18" aria-hidden="true" hidden><rect x="2" y="1" width="4.5" height="16" rx="1.2" fill="#fff"/><rect x="9.5" y="1" width="4.5" height="16" rx="1.2" fill="#fff"/></svg>
+      </button>
+      <button class="rbtn" id="btn-next" aria-label="Next">
+        <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true"><path d="M12.5 1v10M1.5 1L10 6l-8.5 5z" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>
+      </button>
+      <label class="volume" title="Volume">
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 4h2.5L7 1.5v9L3.5 8H1z" fill="currentColor"/></svg>
+        <input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume">
+      </label>
+    </div>
+
+    <div class="lcd" id="lcd">
+      <div class="lcd-title" id="lcd-title">Gleam Media Player</div>
+      <div class="lcd-sub" id="lcd-sub">Choose a song to play</div>
+      <div class="lcd-progress">
+        <span id="lcd-pos">0:00</span>
+        <input type="range" id="seek" min="0" max="1000" value="0" aria-label="Song position">
+        <span id="lcd-left">0:00</span>
+      </div>
+    </div>
+
+    <div class="tool-right">
+      <div class="views" role="group" aria-label="View">
+        <button id="view-list" class="on" aria-label="List view" title="List">
+          <svg width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M1 1.5h10M1 5h10M1 8.5h10" stroke="currentColor" stroke-width="1.5"/></svg>
+        </button>
+        <button id="view-grid" aria-label="Album view" title="Albums">
+          <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><path d="M1 1h3.5v3.5H1zM6.5 1H10v3.5H6.5zM1 6.5h3.5V10H1zM6.5 6.5H10V10H6.5z" fill="currentColor"/></svg>
+        </button>
+      </div>
+      <label class="search">
+        <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><circle cx="4.6" cy="4.6" r="3.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.3 7.3l3 3" stroke="currentColor" stroke-width="1.4"/></svg>
+        <input id="search" placeholder="Search" aria-label="Search your library">
+      </label>
+      <button class="gear" id="btn-settings" aria-label="Settings" title="Settings">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6zm6.3 3.6l-1.5-.3a5 5 0 0 1-.5 1.2l.9 1.3-1.2 1.2-1.3-.9a5 5 0 0 1-1.2.5l-.3 1.5H7.2l-.3-1.5a5 5 0 0 1-1.2-.5l-1.3.9-1.2-1.2.9-1.3a5 5 0 0 1-.5-1.2l-1.5-.3V7.2l1.5-.3a5 5 0 0 1 .5-1.2l-.9-1.3 1.2-1.2 1.3.9a5 5 0 0 1 1.2-.5l.3-1.5h1.6l.3 1.5a5 5 0 0 1 1.2.5l1.3-.9 1.2 1.2-.9 1.3a5 5 0 0 1 .5 1.2l1.5.3z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- tabs -->
+  <nav class="tabs" aria-label="Sections">
+    <button class="tab" data-tab="home">Home</button>
+    <button class="tab" data-tab="nowplaying">Now Playing</button>
+    <button class="tab on" data-tab="library">Library</button>
+    <button class="tab" data-tab="sync">Sync</button>
+  </nav>
+
+  <div class="body">
+    <!-- source list -->
+    <nav class="sources" aria-label="Sources">
+      <div class="h">LIBRARY</div>
+      <button class="src" data-src="home">Home</button>
+      <button class="src on" data-src="music">Music</button>
+      <div class="h">PLAYLISTS</div>
+      <button class="src" data-src="recent">Recently Added</button>
+      <button class="src" data-src="top">Top Rated</button>
+      <button class="src" data-src="played">Most Played</button>
+      <div class="h">DEVICES</div>
+      <button class="src" data-src="sync">Encore</button>
+      <div class="grow"></div>
+      <div class="side-art"><img id="side-art" alt="" hidden><div id="side-art-empty" class="art-empty">No song playing</div></div>
+    </nav>
+
+    <main id="main">
+      <!-- HOME -->
+      <section class="view" id="v-home" hidden>
+        <div class="home-wrap">
+          <div class="home-main">
+            <div class="hero">
+              <div class="hero-text">
+                <div class="kicker">YOUR LIBRARY</div>
+                <h1 id="hero-title">Welcome to Gleam</h1>
+                <p id="hero-sub">Your music, beautifully organized.</p>
+                <button class="obtn" id="hero-play">Shuffle All</button>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2>Recently Added</h2><button class="link" data-goto="recent">See All ›</button></div>
+              <div class="album-grid small" id="home-recent"></div>
+            </div>
+          </div>
+          <aside class="home-side">
+            <div class="box">
+              <div class="box-h">QUICK LINKS</div>
+              <button class="ql" id="ql-add">Add Music…</button>
+              <button class="ql" id="ql-shuffle">Shuffle Songs</button>
+              <button class="ql" id="ql-settings">Choose Music Folders</button>
+            </div>
+            <div class="box">
+              <div class="box-h">MOST PLAYED</div>
+              <ol class="chart" id="home-top"></ol>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- LIBRARY -->
+      <section class="view" id="v-library">
+        <div class="crumbs">
+          <span id="crumb">Library <b>›</b> Music <b>›</b> <strong>All Music</strong></span>
+          <div class="crumb-btns">
+            <button class="sbtn" id="btn-add">Add Music…</button>
+            <button class="sbtn" id="btn-rescan">Rescan</button>
+          </div>
+        </div>
+        <div class="lib-scroll" id="lib-scroll">
+          <div id="lib-content"></div>
+        </div>
+      </section>
+
+      <!-- NOW PLAYING -->
+      <section class="view" id="v-nowplaying" hidden>
+        <div class="np">
+          <div class="np-main">
+            <div class="np-art">
+              <img id="np-art" alt="">
+              <div class="art-empty big" id="np-art-empty">♪</div>
+              <div class="np-reflect" id="np-reflect"></div>
+            </div>
+            <div class="np-info">
+              <div class="kicker">NOW PLAYING</div>
+              <h1 id="np-title">Nothing playing</h1>
+              <div class="np-artist" id="np-artist"></div>
+              <div class="np-meta" id="np-meta"></div>
+              <div class="stars" id="np-stars" role="group" aria-label="Rating"></div>
+              <div class="viz-pick" role="group" aria-label="Visualizer">
+                <button data-viz="bars">Bars</button>
+                <button data-viz="wave">Wave</button>
+                <button data-viz="sunrays">Sunrays</button>
+              </div>
+            </div>
+          </div>
+          <canvas id="viz" class="viz"></canvas>
+        </div>
+      </section>
+
+      <!-- SYNC -->
+      <section class="view" id="v-sync" hidden>
+        <div class="empty-state">
+          <div class="es-title">Encore sync is coming next</div>
+          <p>The next Gleam update copies music, artwork, lyrics and Encore DJ data to your Encore, with a capacity bar like the one in the mockups.</p>
+        </div>
+      </section>
+    </main>
+
+    <!-- now playing list -->
+    <aside class="listpane" aria-label="Now Playing List">
+      <div class="lp-head">Now Playing List</div>
+      <ol id="queue"></ol>
+      <div class="lp-foot" id="queue-total"></div>
+    </aside>
+  </div>
+
+  <footer class="statusbar">
+    <span id="status-left"></span>
+    <span id="status-mid">Loading your library…</span>
+    <span class="copy">© 1980–2008 Seventh</span>
+  </footer>
+</div>
+
+<!-- settings -->
+<div class="modal" id="settings" hidden>
+  <div class="dialog" role="dialog" aria-labelledby="set-title">
+    <div class="dlg-head"><h2 id="set-title">Gleam Settings</h2></div>
+    <div class="dlg-body">
+      <h3>Music folders</h3>
+      <ul id="set-folders" class="folder-list"></ul>
+      <button class="sbtn" id="set-add-folder">Add Folder…</button>
+
+      <h3>When you add music</h3>
+      <label class="radio"><input type="radio" name="mode" value="watch"> Leave files where they are and watch the folders <span class="muted">(recommended)</span></label>
+      <label class="radio"><input type="radio" name="mode" value="organize"> Copy music into one folder, sorted by artist and album</label>
+      <div class="org-row"><span class="muted" id="set-org-folder"></span> <button class="sbtn" id="set-org-change">Change…</button></div>
+
+      <h3>Look</h3>
+      <label class="radio"><input type="radio" name="skin" value="classic"> Classic White</label>
+      <label class="radio"><input type="radio" name="skin" value="sunmetal"> SunMetal</label>
+    </div>
+    <div class="dlg-foot">
+      <button class="sbtn" id="set-cancel">Cancel</button>
+      <button class="sbtn primary" id="set-save">OK</button>
+    </div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
