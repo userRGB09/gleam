@@ -87,10 +87,8 @@ pub fn all_tracks(db: &Connection) -> anyhow::Result<Vec<Track>> {
 }
 
 pub fn get_track(db: &Connection, id: i64) -> Option<Track> {
-    db.query_row(&format!("SELECT {COLS} FROM tracks WHERE id = ?1"), [id], row_to_track)
-        .optional()
-        .ok()
-        .flatten()
+    let mut stmt = db.prepare_cached(&format!("SELECT {COLS} FROM tracks WHERE id = ?1")).ok()?;
+    stmt.query_row([id], row_to_track).optional().ok().flatten()
 }
 
 /// Modification time recorded for a path, if the path is known.

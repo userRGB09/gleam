@@ -22,7 +22,8 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 lofty = "0.22"
 walkdir = "2"
 notify = "6.1"
-rodio = { version = "=0.20.1", default-features = false, features = ["symphonia-all"] }
+rodio = { version = "=0.20.1", default-features = false }
+symphonia = { version = "0.5.5", features = ["all"] }
 rustfft = "6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 base64 = "0.22"

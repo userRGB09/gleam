@@ -296,3 +296,9 @@ table.t tr.playing td { background: linear-gradient(180deg, #FFD9A8, var(--orang
 [data-skin="sunmetal"] .np-info h1 { text-shadow: 0 0 22px rgba(255,170,80,.45); }
 [data-skin="sunmetal"] #main { background: radial-gradient(ellipse 60% 40% at 0% 0%, rgba(255,170,90,.14), transparent 70%), var(--panel); }
 [data-skin="sunmetal"] .card, [data-skin="sunmetal"] .box { box-shadow: 0 0 0 1px var(--line); }
+
+.dialog .hint { margin: 2px 0 6px 24px; font-size: 11px; color: var(--muted, #777); }
+.dialog .org-row { margin-left: 24px; margin-bottom: 10px; }
+#watch-box { margin-left: 24px; }
+#watch-box[hidden] { display: none; }
+.drop-glow { outline: 3px solid #f39a1e; outline-offset: -3px; }

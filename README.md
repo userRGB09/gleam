@@ -7,8 +7,8 @@
 
 Stage 1 (this build):
 
-- **Library:** watches your music folders by default. In Settings you can switch to copying music into one folder, sorted by artist and album.
-- **Playback:** MP3, AAC/M4A, ALAC, FLAC, Ogg, Opus and WAV.
+- **Library:** like iTunes Media, Gleam keeps your music in its own folder (`Music/Gleam/Gleam Media`). Click Add Music or drag songs onto the window, and they are copied in and sorted by artist and album. In Settings you can switch to watching folders where they are instead.
+- **Playback:** MP3, AAC/M4A, Apple Lossless, FLAC, Ogg Vorbis, WAV and AIFF.
 - **Views:** album-grouped list, album grid, Home, Now Playing, and the Now Playing List.
 - **Visualizers:** Bars, Wave and Sunrays.
 - **Ratings and play counts.**

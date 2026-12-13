@@ -3,6 +3,7 @@
 mod art;
 mod db;
 mod library;
+mod decode;
 mod player;
 mod settings;
 mod viz;
@@ -62,7 +63,7 @@ fn restart_watcher(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn get_tracks(st: State<AppState>) -> R<Vec<db::Track>> {
+async fn get_tracks(st: State<'_, AppState>) -> R<Vec<db::Track>> {
     db::all_tracks(&st.db.lock()).map_err(err)
 }
 
@@ -88,28 +89,43 @@ fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> R<(
     Ok(())
 }
 
-/// Add music the person picked. In "watch" mode the folders are added to the
-/// watched list; in "organize" mode the files are copied into Gleam's folder.
+/// Add music the person picked or dropped on the window. In "organize" mode
+/// the songs are copied into the Gleam Media folder (in the background, with
+/// "import-progress" events); in "watch" mode their folders are watched.
 #[tauri::command]
 fn add_music(app: AppHandle, st: State<AppState>, paths: Vec<String>) -> R<usize> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let mut s = st.settings.lock().clone();
-    let added;
     if s.mode == "organize" {
-        let files = library::collect_audio(&paths);
-        let root = PathBuf::from(&s.organize_folder);
-        added = library::organize_copy(&files, &root).len();
         if !s.folders.iter().any(|f| f == &s.organize_folder) {
             s.folders.push(s.organize_folder.clone());
+            s.save().map_err(err)?;
+            *st.settings.lock() = s.clone();
+            restart_watcher(&app);
         }
-    } else {
-        added = paths.len();
-        for p in &paths {
-            let dir = if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() };
-            let d = dir.to_string_lossy().into_owned();
-            if !d.is_empty() && !s.folders.iter().any(|f| d.starts_with(f.as_str())) {
-                s.folders.push(d);
+        let root = PathBuf::from(&s.organize_folder);
+        let app2 = app.clone();
+        std::thread::spawn(move || {
+            let files = library::collect_audio(&paths);
+            let total = files.len();
+            let _ = app2.emit("import-progress", (0usize, total));
+            let mut done = 0usize;
+            for chunk in files.chunks(25) {
+                library::organize_copy(chunk, &root);
+                done += chunk.len();
+                let _ = app2.emit("import-progress", (done, total));
             }
+            start_scan(&app2);
+        });
+        return Ok(0);
+    }
+    let mut added = 0;
+    for p in &paths {
+        let dir = if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() };
+        let d = dir.to_string_lossy().into_owned();
+        if !d.is_empty() && !s.folders.iter().any(|f| d.starts_with(f.as_str())) {
+            s.folders.push(d);
+            added += 1;
         }
     }
     s.save().map_err(err)?;
@@ -125,23 +141,29 @@ fn set_rating(st: State<AppState>, id: i64, stars: i64) -> R<()> {
 }
 
 #[tauri::command]
-fn artwork(st: State<AppState>, id: i64, size: u32) -> Option<String> {
-    let t = db::get_track(&st.db.lock(), id)?;
+// async: runs off the main thread, so reading covers never stalls the window
+async fn artwork(st: State<'_, AppState>, id: i64, size: u32) -> R<Option<String>> {
+    let Some(t) = db::get_track(&st.db.lock(), id) else { return Ok(None) };
     // songs from the same folder and album share one picture
     let dir = std::path::Path::new(&t.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let key = (format!("{}\u{1}{}", dir, t.album), size);
     if let Some(v) = st.art_cache.lock().get(&key) {
-        return v.clone();
+        return Ok(v.clone());
     }
     let v = art::artwork_data_url(std::path::Path::new(&t.path), size);
     st.art_cache.lock().insert(key, v.clone());
-    v
+    Ok(v)
 }
 
 // ---------------------------------------------------------------- playback
 
 #[tauri::command]
-fn play(st: State<AppState>, ids: Vec<i64>, start: usize) -> R<()> {
+fn js_log(msg: String) {
+    eprintln!("[js] {msg}");
+}
+
+#[tauri::command]
+async fn play(st: State<'_, AppState>, ids: Vec<i64>, start: usize) -> R<()> {
     let db = st.db.lock();
     let items: Vec<QueueItem> = ids
         .iter()
@@ -235,9 +257,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            js_log,
             get_tracks, rescan, get_settings, save_settings, add_music, set_rating, artwork,
             play, transport, seek, set_volume, status, queue, viz
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gleam");
+}
+
+/// Opens a file with Gleam's decoder (used by the decoder test example).
+pub fn decode_test(path: &str) -> Result<decode::FileSource, String> {
+    decode::FileSource::open(std::path::Path::new(path))
 }

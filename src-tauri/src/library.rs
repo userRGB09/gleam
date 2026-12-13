@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const AUDIO_EXT: &[&str] = &[
-    "mp3", "m4a", "m4b", "aac", "mp4", "flac", "ogg", "oga", "opus", "wav", "aif", "aiff", "alac",
+    "mp3", "m4a", "m4b", "aac", "mp4", "flac", "ogg", "oga", "wav", "aif", "aiff", "alac",
 ];
 
 pub fn is_audio(p: &Path) -> bool {

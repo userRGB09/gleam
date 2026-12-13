@@ -104,7 +104,7 @@
               <div class="box-h">QUICK LINKS</div>
               <button class="ql" id="ql-add">Add Music…</button>
               <button class="ql" id="ql-shuffle">Shuffle Songs</button>
-              <button class="ql" id="ql-settings">Choose Music Folders</button>
+              <button class="ql" id="ql-settings">Library Settings</button>
             </div>
             <div class="box">
               <div class="box-h">MOST PLAYED</div>
@@ -183,14 +183,15 @@
   <div class="dialog" role="dialog" aria-labelledby="set-title">
     <div class="dlg-head"><h2 id="set-title">Gleam Settings</h2></div>
     <div class="dlg-body">
-      <h3>Music folders</h3>
-      <ul id="set-folders" class="folder-list"></ul>
-      <button class="sbtn" id="set-add-folder">Add Folder…</button>
-
-      <h3>When you add music</h3>
-      <label class="radio"><input type="radio" name="mode" value="watch"> Leave files where they are and watch the folders <span class="muted">(recommended)</span></label>
-      <label class="radio"><input type="radio" name="mode" value="organize"> Copy music into one folder, sorted by artist and album</label>
-      <div class="org-row"><span class="muted" id="set-org-folder"></span> <button class="sbtn" id="set-org-change">Change…</button></div>
+      <h3>Your library</h3>
+      <label class="radio"><input type="radio" name="mode" value="organize"> Keep music in the Gleam Media folder <span class="muted">(recommended)</span></label>
+      <p class="hint">Songs you add are copied in and sorted by artist and album. Gleam only shows what's in this folder.</p>
+      <div class="org-row" id="org-row"><span class="muted" id="set-org-folder"></span> <button class="sbtn" id="set-org-change">Change…</button></div>
+      <label class="radio"><input type="radio" name="mode" value="watch"> Leave files where they are and watch these folders</label>
+      <div id="watch-box">
+        <ul id="set-folders" class="folder-list"></ul>
+        <button class="sbtn" id="set-add-folder">Add Folder…</button>
+      </div>
 
       <h3>Look</h3>
       <label class="radio"><input type="radio" name="skin" value="classic"> Classic White</label>

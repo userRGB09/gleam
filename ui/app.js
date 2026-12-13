@@ -114,6 +114,30 @@ function groupAlbums(list) {
 // ------------------------------------------------------------ rendering
 const SOURCE_NAMES = { music: "All Music", recent: "Recently Added", top: "Top Rated", played: "Most Played" };
 
+// Big libraries: draw a chunk, then the next one when the reader scrolls
+// near the end. Drawing 20,000 rows at once freezes the window.
+function renderChunked(el, items, htmlOf, perChunk, after) {
+  if (el._chunkObs) el._chunkObs.disconnect();
+  el.innerHTML = "";
+  let i = 0;
+  const sentinel = document.createElement("div");
+  sentinel.className = "chunk-sentinel";
+  const more = () => {
+    if (i >= items.length) return;
+    const box = document.createElement("div");
+    box.innerHTML = items.slice(i, i + perChunk).map(htmlOf).join("");
+    i += perChunk;
+    el.insertBefore(box, sentinel);
+    after(box);
+    if (i >= items.length) { obs.disconnect(); sentinel.remove(); }
+  };
+  const obs = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); }, { rootMargin: "1200px" });
+  el._chunkObs = obs;
+  el.appendChild(sentinel);
+  more();
+  if (i < items.length) obs.observe(sentinel);
+}
+
 function render() {
   const list = visibleTracks();
   const el = $("lib-content");
@@ -121,10 +145,15 @@ function render() {
   S.visible = list;
 
   if (!S.tracks.length) {
-    el.innerHTML = `<div class="empty-state"><div class="es-title">Add your music</div>
+    const organize = (S.settings || {}).mode !== "watch";
+    el.innerHTML = organize
+      ? `<div class="empty-state"><div class="es-title">Add your music</div>
+      <p>Drag songs or folders onto this window, or click Add Music. Gleam copies them into your Gleam Media folder and sorts them by artist and album.</p>
+      <button class="obtn" id="es-add">Add Music…</button></div>`
+      : `<div class="empty-state"><div class="es-title">Add your music</div>
       <p>Gleam watches your music folders and shows everything here. Choose the folders where your music lives.</p>
       <button class="obtn" id="es-add">Choose Music Folders…</button></div>`;
-    $("es-add").onclick = openSettings;
+    $("es-add").onclick = organize ? () => S.addMusic() : openSettings;
     return;
   }
   if (!list.length) {
@@ -132,42 +161,48 @@ function render() {
     return;
   }
 
+  const afterChunk = (box) => { observeCovers(box); bindRows(box); markPlaying(); };
   if (S.view === "grid") {
     const groups = groupAlbums(list);
-    el.innerHTML = `<div class="album-grid">${groups.map((g, i) => `
+    renderChunked(el, groups.map((g, i) => [g, i]), ([g, i]) => `
       <div class="tile" data-g="${i}" title="${esc(g.album)}">${coverPh(g.tracks[0].id, 300)}
-        <div class="tt">${esc(g.album)}</div><div class="ta">${esc(g.artist)}</div></div>`).join("")}</div>`;
-    el.querySelectorAll(".tile").forEach((tile) => {
-      tile.ondblclick = () => {
-        const g = groups[+tile.dataset.g];
-        playIds(g.tracks.map((t) => t.id), 0);
-      };
+        <div class="tt">${esc(g.album)}</div><div class="ta">${esc(g.artist)}</div></div>`, 60, (box) => {
+      box.className = "album-grid";
+      box.querySelectorAll(".tile").forEach((tile) => {
+        tile.ondblclick = () => playIds(groups[+tile.dataset.g].tracks.map((t) => t.id), 0);
+      });
+      observeCovers(box);
     });
   } else if (S.source === "music" && !S.query) {
-    const groups = groupAlbums(list);
+    // One block per album; a very long album is split so no block is huge.
+    const blocks = [];
     let lastArtist = null;
-    el.innerHTML = groups.map((g) => {
-      const head = g.artist !== lastArtist ? `<div class="group-h">${esc(g.artist)}</div>` : "";
+    for (const g of groupAlbums(list)) {
+      for (let k = 0; k < g.tracks.length; k += 300) {
+        blocks.push({ g, tracks: g.tracks.slice(k, k + 300), first: k === 0, head: k === 0 && g.artist !== lastArtist });
+      }
       lastArtist = g.artist;
-      return `<div class="group">${head}<div class="group-b">
-        <div class="group-info">${coverPh(g.tracks[0].id)}
-          <div><b>${esc(g.album)}</b><br>${esc(g.artist)}<br><span class="muted">${esc(g.genre)}${g.year ? "<br>" + g.year : ""}</span></div></div>
-        ${trackTable(g.tracks, false)}</div></div>`;
-    }).join("");
+    }
+    renderChunked(el, blocks, (b) => {
+      const head = b.head ? `<div class="group-h">${esc(b.g.artist)}</div>` : "";
+      const info = b.first
+        ? `${coverPh(b.tracks[0].id)}<div><b>${esc(b.g.album)}</b><br>${esc(b.g.artist)}<br><span class="muted">${esc(b.g.genre)}${b.g.year ? "<br>" + b.g.year : ""}</span></div>`
+        : "";
+      return `<div class="group">${head}<div class="group-b"><div class="group-info">${info}</div>${trackTable(b.tracks, false)}</div></div>`;
+    }, 30, afterChunk);
   } else {
-    el.innerHTML = trackTable(list, true);
+    const slices = [];
+    for (let k = 0; k < list.length; k += 300) slices.push(list.slice(k, k + 300));
+    renderChunked(el, slices.map((sl, n) => [sl, n * 300]), ([sl, off]) => trackTable(sl, true, off), 1, afterChunk);
   }
-  observeCovers(el);
-  bindRows(el);
-  markPlaying();
 }
 
-function trackTable(tracks, flat) {
+function trackTable(tracks, flat, offset = 0) {
   const head = flat
     ? `<tr><th class="c-n">#</th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`
     : `<tr><th class="c-n">#</th><th>Title</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`;
   const rows = tracks.map((t, i) => flat
-    ? `<tr data-id="${t.id}"><td>${i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
+    ? `<tr data-id="${t.id}"><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
     : `<tr data-id="${t.id}"><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
   return `<table class="t"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
 }
@@ -189,7 +224,8 @@ function markPlaying() {
   const id = S.status.track_id;
   document.querySelectorAll("tr.playing").forEach((r) => r.classList.remove("playing"));
   if (id != null) document.querySelectorAll(`tr[data-id="${id}"]`).forEach((r) => r.classList.add("playing"));
-  document.querySelectorAll("#queue li").forEach((li, i) => li.classList.toggle("playing", i === S.status.index && id != null));
+  document.querySelectorAll("#queue li.playing").forEach((li) => li.classList.remove("playing"));
+  if (id != null) document.querySelector(`#queue li[data-i="${S.status.index}"]`)?.classList.add("playing");
 }
 
 function renderHome() {
@@ -214,15 +250,19 @@ function renderHome() {
 async function renderQueue() {
   S.queue = await invoke("queue");
   let total = 0;
-  $("queue").innerHTML = S.queue.map((id) => {
+  for (const id of S.queue) { const t = S.byId.get(id); if (t) total += t.duration; }
+  renderChunked($("queue"), S.queue.map((id, i) => [id, i]), ([id, i]) => {
     const t = S.byId.get(id);
-    if (!t) return "";
-    total += t.duration;
-    return `<li><span>${esc(t.title)}<br><span class="qa">${esc(t.artist)}</span></span><span class="qa">${fmt(t.duration)}</span></li>`;
-  }).join("");
-  $("queue-total").textContent = S.queue.length ? `${S.queue.length} songs · ${fmt(total)}` : "Double-click a song to start playing.";
-  $("queue").querySelectorAll("li").forEach((li, i) => (li.ondblclick = () => playIds(S.queue, i)));
-  markPlaying();
+    return t ? `<li data-i="${i}"><span>${esc(t.title)}<br><span class="qa">${esc(t.artist)}</span></span><span class="qa">${fmt(t.duration)}</span></li>` : "";
+  }, 200, (box) => {
+    box.querySelectorAll("li").forEach((li) => (li.ondblclick = () => playIds(S.queue, +li.dataset.i)));
+    markPlaying();
+  });
+  $("queue-total").textContent = S.queue.length ? `${S.queue.length.toLocaleString()} songs · ${fmtLong(total)}` : "Double-click a song to start playing.";
+}
+
+function fmtLong(sec) {
+  return sec >= 86400 ? `${(sec / 86400).toFixed(1)} days` : sec >= 3600 ? `${(sec / 3600).toFixed(1)} hours` : fmt(sec);
 }
 
 function updateStatusBar() {
@@ -244,6 +284,8 @@ async function playIds(ids, start) {
 }
 
 async function pollStatus() {
+  if (S.polling) return;
+  S.polling = true;
   try {
     const st = await invoke("status");
     S.status = st;
@@ -264,7 +306,8 @@ async function pollStatus() {
       S.lastTrack = st.track_id;
       onTrackChanged(t);
     }
-  } catch (e) { /* ignore */ }
+  } catch (e) { /* the next poll tries again */ }
+  S.polling = false;
 }
 
 async function onTrackChanged(t) {
@@ -449,7 +492,17 @@ function fillSettings() {
     draft.folders.splice(+b.dataset.rm, 1);
     fillSettings();
   }));
-  document.querySelectorAll('input[name=mode]').forEach((r) => (r.checked = r.value === draft.mode));
+  document.querySelectorAll('input[name=mode]').forEach((r) => {
+    r.checked = r.value === draft.mode;
+    r.onchange = () => {
+      draft.mode = r.value;
+      // The Gleam Media folder is the whole library in organize mode.
+      if (draft.mode === "organize") draft.folders = [draft.organize_folder];
+      fillSettings();
+    };
+  });
+  $("watch-box").hidden = draft.mode !== "watch";
+  $("org-row").style.opacity = draft.mode === "organize" ? 1 : 0.45;
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.checked = r.value === draft.skin));
   $("set-org-folder").textContent = draft.organize_folder;
 }
@@ -484,10 +537,10 @@ function wire() {
   const addMusic = async () => {
     const paths = await pickFolders(true);
     if (paths.length) {
-      const n = await invoke("add_music", { paths });
-      $("status-left").textContent = `Adding ${n} item${n === 1 ? "" : "s"}…`;
+      await invoke("add_music", { paths });
     }
   };
+  S.addMusic = addMusic;
   $("btn-add").onclick = addMusic;
   $("ql-add").onclick = addMusic;
   $("btn-rescan").onclick = () => invoke("rescan");
@@ -507,9 +560,12 @@ function wire() {
   };
   $("set-org-change").onclick = async () => {
     const [p] = await pickFolders(false);
-    if (p) { draft.organize_folder = p; fillSettings(); }
+    if (p) {
+      draft.organize_folder = p;
+      if (draft.mode === "organize") draft.folders = [p];
+      fillSettings();
+    }
   };
-  document.querySelectorAll('input[name=mode]').forEach((r) => (r.onchange = () => (draft.mode = r.value)));
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.onchange = () => { draft.skin = r.value; applySkin(r.value); }));
   $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); };
   $("set-save").onclick = async () => {
@@ -536,6 +592,8 @@ function setViz(v) {
 }
 
 async function main() {
+  window.onerror = (m, src, l) => invoke("js_log", { msg: `ERR ${m} @${l}` });
+  window.onunhandledrejection = (e) => invoke("js_log", { msg: `REJ ${e.reason}` });
   wire();
   viz.canvas = $("viz");
   viz.ctx = viz.canvas.getContext("2d");
@@ -557,6 +615,20 @@ async function main() {
     loadTracks();
   });
   listen("track-changed", () => setTimeout(renderQueue, 50));
+  listen("import-progress", (e) => {
+    const [done, total] = e.payload;
+    $("status-left").textContent = done < total
+      ? `Copying to Gleam Media… ${done.toLocaleString()} of ${total.toLocaleString()}`
+      : `Copied ${total.toLocaleString()} song${total === 1 ? "" : "s"}`;
+  });
+  // Drag songs or folders onto the window to add them, like iTunes.
+  listen("tauri://drag-enter", () => document.body.classList.add("drop-glow"));
+  listen("tauri://drag-leave", () => document.body.classList.remove("drop-glow"));
+  listen("tauri://drag-drop", (e) => {
+    document.body.classList.remove("drop-glow");
+    const paths = (e.payload && e.payload.paths) || [];
+    if (paths.length) invoke("add_music", { paths });
+  });
 
   await loadTracks();
   setInterval(pollStatus, 250);

@@ -6,10 +6,15 @@ use std::path::PathBuf;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Settings format. 0 = first release, 2 = Gleam Media folder default.
+    /// A file without it is from the first release, so it must read as 0.
+    #[serde(default = "first_release")]
+    pub version: u32,
     /// Folders Gleam reads music from.
     pub folders: Vec<String>,
-    /// "watch": leave files where they are and watch the folders (default).
-    /// "organize": copy added music into `organize_folder` as Artist/Album/.
+    /// "organize" (default): Gleam only reads its Gleam Media folder, and music
+    /// you add is copied into it as Artist/Album/, like iTunes Media.
+    /// "watch": leave files where they are and watch the folders.
     pub mode: String,
     pub organize_folder: String,
     /// "classic" (Classic White, default) or "sunmetal".
@@ -19,15 +24,31 @@ pub struct Settings {
     pub volume: f32,
 }
 
+pub const VERSION: u32 = 2;
+
+fn first_release() -> u32 {
+    0
+}
+
+fn music_dir() -> PathBuf {
+    dirs::audio_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// ~/Music/Gleam/Gleam Media
+pub fn gleam_media_dir() -> PathBuf {
+    music_dir().join("Gleam").join("Gleam Media")
+}
+
 impl Default for Settings {
     fn default() -> Self {
-        let music = dirs::audio_dir()
-            .or_else(|| dirs::home_dir().map(|h| h.join("Music")))
-            .unwrap_or_else(|| PathBuf::from("."));
+        let media = gleam_media_dir().to_string_lossy().into_owned();
         Settings {
-            folders: vec![music.to_string_lossy().into_owned()],
-            mode: "watch".into(),
-            organize_folder: music.join("Gleam").to_string_lossy().into_owned(),
+            version: VERSION,
+            folders: vec![media.clone()],
+            mode: "organize".into(),
+            organize_folder: media,
             skin: "classic".into(),
             visualizer: "bars".into(),
             volume: 0.8,
@@ -48,10 +69,28 @@ fn settings_path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Settings {
-        std::fs::read_to_string(settings_path())
+        let mut s: Settings = std::fs::read_to_string(settings_path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if s.version < VERSION {
+            // The first release watched the whole Music folder. Anyone still on
+            // that untouched default moves to the Gleam Media folder; choices
+            // people made themselves are kept.
+            let old_default = vec![music_dir().to_string_lossy().into_owned()];
+            if s.mode == "watch" && s.folders == old_default {
+                let d = Settings::default();
+                s.folders = d.folders;
+                s.mode = d.mode;
+                s.organize_folder = d.organize_folder;
+            }
+            s.version = VERSION;
+            let _ = s.save();
+        }
+        if s.mode == "organize" {
+            let _ = std::fs::create_dir_all(&s.organize_folder);
+        }
+        s
     }
 
     pub fn save(&self) -> anyhow::Result<()> {

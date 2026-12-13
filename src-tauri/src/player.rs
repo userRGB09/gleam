@@ -3,11 +3,9 @@
 
 use parking_lot::Mutex;
 use rodio::source::SeekError;
-use rodio::{Decoder, OutputStream, Sink, Source};
+use rodio::{OutputStream, Sink, Source};
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::fs::File;
-use std::io::BufReader;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
@@ -98,14 +96,10 @@ impl Player {
                         s.stop();
                     }
                     let Some(h) = &handle else { return false };
-                    let file = match File::open(&item.path) {
-                        Ok(f) => f,
-                        Err(e) => {
-                            status.lock().error = Some(format!("Can't open {}: {e}", item.path));
-                            return false;
-                        }
-                    };
-                    let dec = match Decoder::new(BufReader::new(file)) {
+                    let path = std::path::Path::new(&item.path);
+                    let opened = std::panic::catch_unwind(|| crate::decode::FileSource::open(path))
+                        .unwrap_or_else(|_| Err("decoder crashed".into()));
+                    let dec = match opened {
                         Ok(d) => d,
                         Err(e) => {
                             status.lock().error = Some(format!("Can't play {}: {e}", item.path));
@@ -118,7 +112,7 @@ impl Player {
                         Err(_) => return false,
                     };
                     s.set_volume(volume);
-                    s.append(Tap::new(dec.convert_samples::<f32>(), viz.clone()));
+                    s.append(Tap::new(dec, viz.clone()));
                     if paused {
                         s.pause();
                     }
