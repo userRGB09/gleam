@@ -28,6 +28,13 @@
   .mini:hover .top { opacity: 1; }
   .top button { width: 18px; height: 18px; border-radius: 50%; background: rgba(255,255,255,.14); font-size: 11px; }
   .drag { position: absolute; inset: 0; }
+  /* the desktop widget: a square card, art on top */
+  body.widget .mini { flex-direction: column; align-items: stretch; padding: 14px; gap: 10px; border-radius: 22px; }
+  body.widget .art { width: 100%; height: 150px; border-radius: 14px; }
+  body.widget .art canvas { height: 46px; border-radius: 0 0 14px 14px; }
+  body.widget .row { justify-content: center; flex-wrap: wrap; }
+  body.widget .bar { flex-basis: 100%; order: 5; }
+  body.widget .time { display: none; }
 </style>
 </head>
 <body>
@@ -51,6 +58,10 @@
 <script>
 "use strict";
 const { invoke } = window.__TAURI__.core;
+if (location.search.includes("widget")) {
+  document.body.classList.add("widget");
+  document.getElementById("close").onclick = () => invoke("show_widget", { show: false });
+}
 const $ = (id) => document.getElementById(id);
 let st = null, trackId = null;
 const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
@@ -119,7 +130,7 @@ $("pp").onclick = () => invoke("transport", { action: "toggle" });
 $("next").onclick = () => invoke("transport", { action: "next" });
 $("prev").onclick = () => invoke("transport", { action: "prev" });
 $("bar").onclick = (e) => { if (st && st.duration) { const r = $("bar").getBoundingClientRect(); invoke("seek", { secs: ((e.clientX - r.left) / r.width) * st.duration }); } };
-$("close").onclick = () => invoke("show_mini", { show: false });
+if (!document.body.classList.contains("widget")) $("close").onclick = () => invoke("show_mini", { show: false });
 $("big").onclick = async () => { await invoke("focus_main").catch(() => {}); invoke("show_mini", { show: false }); };
 document.addEventListener("keydown", (e) => { if (e.key === " ") { e.preventDefault(); $("pp").click(); } });
 </script>

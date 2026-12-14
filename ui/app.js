@@ -152,6 +152,10 @@ function render() {
   $("crumb").innerHTML = `Library <b>›</b> Music <b>›</b> <strong>${esc(SOURCE_NAMES[S.source] || "All Music")}</strong>`;
   S.visible = list;
   if (S.source.startsWith("pl:")) return renderPlaylist(el);
+  if (S.source.startsWith("sound:")) return renderSoundSearch(el);
+  if (S.source === "moodmap") return renderMoodMap(el);
+  if (S.source === "videos") return renderVideos(el);
+  if (S.source === "rewind") return renderRewind(el);
   if (S.source === "dupes") return renderDupes(el);
   if (S.source === "review") return renderReview(el);
 
@@ -182,7 +186,9 @@ function render() {
     });
     markPlaying();
   };
-  if (S.view === "grid") {
+  if (S.view === "gaze" && S.tracks.length) {
+    renderGaze(el, list);
+  } else if (S.view === "grid") {
     const groups = groupAlbums(list);
     renderChunked(el, groups.map((g, i) => [g, i]), ([g, i]) => `
       <div class="tile" data-g="${i}" title="${esc(g.album)}">${coverPh(g.tracks[0].id, 300)}
@@ -372,6 +378,7 @@ async function onTrackChanged(t) {
   markPlaying();
   liveTrackChanged(t);
   musicTrackChanged(t);
+  discoverTrackChanged(t);
   if (!t) return;
   loadLyrics(t);
   updateFsInfo(t);
@@ -609,8 +616,16 @@ function wire() {
     invoke("seek", { secs: (e.target.value / 1000) * d });
     setTimeout(() => (S.seeking = false), 300);
   };
-  $("view-list").onclick = () => { S.view = "list"; $("view-list").classList.add("on"); $("view-grid").classList.remove("on"); render(); };
-  $("view-grid").onclick = () => { S.view = "grid"; $("view-grid").classList.add("on"); $("view-list").classList.remove("on"); render(); };
+  const setView = (v) => { S.view = v; ["list", "grid", "gaze"].forEach((k) => $("view-" + k).classList.toggle("on", k === v)); if (!["music"].includes(S.source) && v !== "list") S.source = "music"; showTab("library"); render(); };
+  $("view-list").onclick = () => setView("list");
+  $("view-grid").onclick = () => setView("grid");
+  $("view-gaze").onclick = () => setView("gaze");
+  $("sound-q").onclick = () => {
+    const q = $("search").value.trim();
+    if (!q) { $("search").placeholder = "Describe a sound: chill, rainy night synth…"; $("search").focus(); $("sound-q").setAttribute("aria-pressed", "true"); return; }
+    showSource("sound:" + q);
+  };
+  $("search").addEventListener("keydown", (e) => { if (e.key === "Enter" && $("sound-q").getAttribute("aria-pressed") === "true" && $("search").value.trim()) showSource("sound:" + $("search").value.trim()); });
   let qt;
   $("search").oninput = (e) => {
     clearTimeout(qt);
@@ -690,6 +705,7 @@ async function main() {
   initMenus();
   initLive();
   initMusic();
+  initDiscover();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 

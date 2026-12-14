@@ -4,7 +4,8 @@
   "description": "Gleam's main window",
   "windows": [
     "main",
-    "mini"
+    "mini",
+    "widget"
   ],
   "permissions": [
     "core:default",

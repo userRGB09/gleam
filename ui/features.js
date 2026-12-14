@@ -17,6 +17,7 @@ function showMenu(x, y, ids, opts = {}) {
     ["Analyze for Encore DJ", "", () => startDj(ids)],
     null,
     ["Play", "", () => playIds(ids, 0)],
+    one ? ["Start Song Radio", "", () => startRadio(ids[0])] : null,
     ["Add to Playlist…", "", () => addToPlaylist(ids)],
     ["New Playlist from Selection…", "", () => openPlaylistDialog(null, ids)],
     opts.playlist && !(PL.view && PL.view.smart) ? [one ? "Remove from Playlist" : `Remove ${ids.length} Songs from Playlist`, "", () => removeFromPlaylist(opts.playlist, ids)] : null,

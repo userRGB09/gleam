@@ -23,6 +23,8 @@ pub mod stt;
 pub mod stems;
 pub mod music;
 pub mod credits;
+pub mod discover;
+pub mod video;
 mod viz;
 mod vizplug;
 
@@ -785,6 +787,204 @@ fn set_sing(st: State<AppState>, sing: player::SingSettings) {
     }
 }
 
+// ------------------------------------------------------------ discover: sound search, map, radio, Rewind
+
+static LEARNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Measures how every song sounds (once), in the background, with
+/// "sound-progress" events. Search by sound and the Mood Map use this.
+#[tauri::command]
+fn sound_learn(app: AppHandle, st: State<AppState>) -> (usize, usize) {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let known = discover::all_sounds(&st.db.lock());
+    let an = playlists::get_analysis_map(&st.db.lock(), &tracks);
+    let todo: Vec<db::Track> = tracks.iter().filter(|t| !known.contains_key(&t.path)).cloned().collect();
+    let total = tracks.len();
+    let have = total - todo.len();
+    if todo.is_empty() || LEARNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return (have, total);
+    }
+    let db = st.db.clone();
+    std::thread::spawn(move || {
+        let mut done = have;
+        for t in todo {
+            let bpm = an.get(&t.path).map(|a| a.bpm as f32).unwrap_or(t.bpm as f32);
+            if let Ok(s) = discover::measure(&t.path, bpm) {
+                discover::put_sound(&db.lock(), &t.path, &s);
+            }
+            done += 1;
+            let _ = app.emit("sound-progress", serde_json::json!({ "done": done, "total": total }));
+        }
+        LEARNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    (have, total)
+}
+
+#[tauri::command]
+fn sound_search(st: State<AppState>, text: String) -> Vec<discover::SoundHit> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let sounds = discover::all_sounds(&st.db.lock());
+    discover::search(&tracks, &sounds, &text)
+}
+
+/// Every measured song on the Mood Map: (id, energy, mood) with mood from
+/// dark (0) to bright and happy (1).
+#[tauri::command]
+fn sound_map(st: State<AppState>) -> Vec<(i64, f32, f32)> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let sounds = discover::all_sounds(&st.db.lock());
+    tracks.iter().filter_map(|t| sounds.get(&t.path).map(|s| (t.id, s.energy, (s.major * 0.6 + s.bright * 0.4).clamp(0.0, 1.0)))).collect()
+}
+
+/// Plays songs in this order, mixed like a DJ set (Mood Map paths, radio).
+#[tauri::command]
+fn play_mixed(st: State<AppState>, ids: Vec<i64>, append: bool) -> R<()> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let an = playlists::get_analysis_map(&st.db.lock(), &tracks);
+    let find = |id: i64| tracks.iter().find(|t| t.id == id);
+    let mut prev: Option<&db::Track> = if append { st.player.queue.lock().last().and_then(|q| find(q.id)) } else { None };
+    let mut q = Vec::new();
+    for id in ids {
+        let Some(t) = find(id) else { continue };
+        let mix = prev.map(|p| mixplan::plan(p, an.get(&p.path), t, an.get(&t.path), &mixplan::PairSetting::default()));
+        q.push(QueueItem { id: t.id, path: t.path.clone(), duration: t.duration, mix });
+        prev = Some(t);
+    }
+    if q.is_empty() {
+        return Err("Nothing to play.".into());
+    }
+    if append {
+        st.player.send(Cmd::Append(q));
+    } else {
+        st.dj.stop();
+        st.player.send(Cmd::SetQueue(q, 0));
+    }
+    Ok(())
+}
+
+/// Song radio: the song, then songs that sound like it.
+#[tauri::command]
+fn song_radio(st: State<AppState>, id: i64, more: bool) -> R<Vec<i64>> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let sounds = discover::all_sounds(&st.db.lock());
+    let seed = tracks.iter().find(|t| t.id == id).ok_or("song not found")?.clone();
+    let skip: std::collections::HashSet<i64> = st.player.queue.lock().iter().map(|q| q.id).collect();
+    let mut ids = discover::similar(&tracks, &sounds, &seed, &skip, 20);
+    if !more {
+        ids.insert(0, id);
+    }
+    play_mixed(st, ids.clone(), more)?;
+    Ok(ids)
+}
+
+#[tauri::command]
+fn rewind(st: State<AppState>, year: i64) -> discover::Rewind {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let sounds = discover::all_sounds(&st.db.lock());
+    discover::rewind(&st.db.lock(), &tracks, &sounds, year)
+}
+
+// ------------------------------------------------------------ videos, widget, cards
+
+#[tauri::command]
+fn videos(st: State<AppState>) -> Vec<video::Video> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    video::list(&st.db.lock(), &tracks)
+}
+
+#[tauri::command]
+fn add_videos(paths: Vec<String>) -> R<usize> {
+    video::add(&paths)
+}
+
+#[tauri::command]
+fn video_played(st: State<AppState>, path: String) {
+    video::count_play(&st.db.lock(), &path);
+}
+
+/// Links a YouTube video to a song (a link or an ID); empty removes it.
+#[tauri::command]
+fn set_song_youtube(st: State<AppState>, id: i64, link: String) -> R<Option<String>> {
+    if link.trim().is_empty() {
+        video::set_youtube(&st.db.lock(), id, None).map_err(err)?;
+        return Ok(None);
+    }
+    let y = video::youtube_id(&link).ok_or("That doesn't look like a YouTube link.")?;
+    video::set_youtube(&st.db.lock(), id, Some(&y)).map_err(err)?;
+    Ok(Some(y))
+}
+
+#[tauri::command]
+fn song_youtube(st: State<AppState>, id: i64) -> Option<String> {
+    video::youtube_of(&st.db.lock(), id)
+}
+
+/// YouTube plays in YouTube's own player, in a Gleam window: YouTube doesn't
+/// allow its videos inside desktop apps' pages.
+#[tauri::command]
+fn open_youtube(app: AppHandle, id: String) -> R<()> {
+    let id = video::youtube_id(&id).ok_or("bad video")?;
+    let url = format!("https://www.youtube.com/watch?v={id}");
+    if let Some(w) = app.get_webview_window("youtube") {
+        let _ = w.navigate(url.parse().map_err(err)?);
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, "youtube", tauri::WebviewUrl::External(url.parse().map_err(err)?))
+        .title("Gleam · YouTube")
+        .inner_size(960.0, 640.0)
+        .build()
+        .map_err(err)?;
+    Ok(())
+}
+
+/// The desktop widget: now playing and a small visualizer on the desktop.
+#[tauri::command]
+fn show_widget(app: AppHandle, show: bool) -> R<()> {
+    if let Some(w) = app.get_webview_window("widget") {
+        if show {
+            let _ = w.show();
+        } else {
+            let _ = w.close();
+        }
+        return Ok(());
+    }
+    if !show {
+        return Ok(());
+    }
+    let w = tauri::WebviewWindowBuilder::new(&app, "widget", tauri::WebviewUrl::App("mini.html?widget".into()))
+        .title("Gleam Widget")
+        .inner_size(240.0, 300.0)
+        .resizable(false)
+        .decorations(false)
+        .transparent(cfg!(any(target_os = "macos", target_os = "windows")))
+        .always_on_bottom(true)
+        .skip_taskbar(true)
+        .build()
+        .map_err(err)?;
+    #[cfg(target_os = "macos")]
+    let _ = &w;
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = w.remove_menu();
+    }
+    Ok(())
+}
+
+/// Saves a picture the window made (a lyric card) as a PNG.
+#[tauri::command]
+fn save_png(path: String, data: String) -> R<()> {
+    use base64::Engine;
+    let b64 = data.split_once(',').map(|x| x.1).unwrap_or(&data);
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(err)?;
+    if !bytes.starts_with(b"\x89PNG") {
+        return Err("not a PNG".into());
+    }
+    let p = std::path::Path::new(&path);
+    let p = if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { p.to_path_buf() } else { p.with_extension("png") };
+    std::fs::write(p, bytes).map_err(err)
+}
+
 // ------------------------------------------------------------ song credits
 
 /// A song's credits: saved ones, else looked up on MusicBrainz (when
@@ -802,7 +1002,8 @@ async fn song_credits(st: State<'_, AppState>, id: i64, lookup: bool) -> R<credi
     let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
     let net = st.net.clone();
     let found = tauri::async_runtime::spawn_blocking(move || -> R<Vec<credits::Credit>> {
-        let mbid = match crate::getinfo::recording_id_of(&t.path) {
+        let tagged = if t.mb_recording.len() >= 32 { Some(t.mb_recording.clone()) } else { crate::getinfo::recording_id_of(&t.path) };
+        let mbid = match tagged {
             Some(m) => Some(m),
             None => credits::find_recording(&net, &t.title, &t.artist, t.duration)?,
         };
@@ -1888,6 +2089,8 @@ pub fn run() {
             let db = db::open()?;
             playlists::init(&db)?;
             credits::init(&db)?;
+            discover::init(&db)?;
+            video::init(&db)?;
             let db = Arc::new(Mutex::new(db));
             let handle = app.handle().clone();
             let db2 = db.clone();
@@ -1901,7 +2104,10 @@ pub fn run() {
                         let _ = etx.lock().send(id);
                     }
                     player::Event::TrackFinished(id) => {
-                        let _ = db::count_play(&db2.lock(), id);
+                        let c = db2.lock();
+                        let _ = db::count_play(&c, id);
+                        let secs = db::get_track(&c, id).map(|t| t.duration).unwrap_or(0.0);
+                        discover::log_play(&c, id, secs);
                     }
                     player::Event::Tick(..) => {}
                 }),
@@ -1982,7 +2188,8 @@ pub fn run() {
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
             dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
             stems_info, stems_install, set_stems, stems_state,
-            song_credits, save_credits,
+            videos, add_videos, video_played, set_song_youtube, song_youtube, open_youtube, show_widget, save_png,
+            song_credits, save_credits, sound_learn, sound_search, sound_map, play_mixed, song_radio, rewind,
             karaoke_start, karaoke_hear, karaoke_stop, chords_for, record_start, record_stop,
             set_window_glass, window_glass_supported, check_update, install_update, app_version, show_mini, now_playing_track, focus_main, open_url, milk_presets, milk_preset, milk_remove,
             voice_info, voice_install, voice_listen, voice_level, voice_stop,

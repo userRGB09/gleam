@@ -119,6 +119,11 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, version: &str) -> tauri::Result<Men
         .item(&item(app, "lyrics", "Show Lyrics", Some("CmdOrCtrl+L"))?)
         .item(&item(app, "fullscreen_viz", "Full Screen Visualizer", Some("CmdOrCtrl+Shift+F"))?)
         .item(&item(app, "next_viz", "Next Visualizer", Some("CmdOrCtrl+T"))?)
+        .separator()
+        .item(&item(app, "albumgaze", "Albumgaze", Some("CmdOrCtrl+G"))?)
+        .item(&item(app, "mood_map", "Mood Map", None)?)
+        .item(&item(app, "videos", "Videos", None)?)
+        .item(&item(app, "rewind", "Gleam Rewind", None)?)
         .item(&item(app, "more_viz", "More Visualizers…", None)?)
         .separator()
         .item(&item(app, "themes", "Theme Designer…", None)?)
@@ -126,7 +131,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, version: &str) -> tauri::Result<Men
     menu = menu.item(&view);
 
     let mut window = SubmenuBuilder::new(app, "Window").minimize().maximize();
-    window = window.separator().item(&item(app, "mini", "Mini Player", None)?);
+    window = window.separator().item(&item(app, "mini", "Mini Player", None)?).item(&item(app, "widget", "Desktop Widget", None)?);
     if mac {
         window = window.separator().bring_all_to_front();
     }

@@ -18,7 +18,19 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": {
+          "allow": [
+            "**/*.mp4",
+            "**/*.m4v",
+            "**/*.mov",
+            "**/*.webm",
+            "**/*.mkv"
+          ]
+        }
+      }
     },
     "macOSPrivateApi": true
   },
