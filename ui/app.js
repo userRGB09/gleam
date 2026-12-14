@@ -706,6 +706,7 @@ async function main() {
   initLive();
   initMusic();
   initDiscover();
+  initEncore();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 

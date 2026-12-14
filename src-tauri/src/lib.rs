@@ -25,6 +25,8 @@ pub mod music;
 pub mod credits;
 pub mod discover;
 pub mod video;
+pub mod convert;
+pub mod sync;
 mod viz;
 mod vizplug;
 
@@ -882,6 +884,125 @@ fn rewind(st: State<AppState>, year: i64) -> discover::Rewind {
     let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
     let sounds = discover::all_sounds(&st.db.lock());
     discover::rewind(&st.db.lock(), &tracks, &sounds, year)
+}
+
+// ------------------------------------------------------------ Encore Sync, converter
+
+#[derive(serde::Deserialize, Clone, Debug)]
+struct SyncWhat {
+    all: bool,
+    #[serde(default)]
+    playlists: Vec<i64>,
+}
+
+fn sync_songs(st: &AppState, what: &SyncWhat) -> Vec<db::Track> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    if what.all {
+        return tracks;
+    }
+    let an = playlists::get_analysis_map(&st.db.lock(), &tracks);
+    let mut ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    for p in &what.playlists {
+        ids.extend(playlists::track_ids(&st.db.lock(), *p, &tracks, &an));
+    }
+    tracks.into_iter().filter(|t| ids.contains(&t.id)).collect()
+}
+
+fn encore_root(root: &str) -> R<std::path::PathBuf> {
+    let r = std::path::PathBuf::from(root);
+    if !r.join(".rockbox").is_dir() {
+        return Err("That isn't an iPod with Encore (there's no .rockbox folder on it).".into());
+    }
+    Ok(r)
+}
+
+#[tauri::command]
+async fn sync_plan(st: State<'_, AppState>, root: String, what: SyncWhat) -> R<sync::Plan> {
+    let r = encore_root(&root)?;
+    let songs = sync_songs(&st, &what);
+    tauri::async_runtime::spawn_blocking(move || sync::plan(&r, &songs)).await.map_err(err)
+}
+
+static SYNC_STOP: AtomicBool = AtomicBool::new(false);
+static SYNCING: AtomicBool = AtomicBool::new(false);
+
+/// Syncs in the background with "sync-progress" events.
+#[tauri::command]
+fn sync_run(app: AppHandle, st: State<AppState>, root: String, what: SyncWhat) -> R<()> {
+    let r = encore_root(&root)?;
+    if SYNCING.swap(true, Ordering::SeqCst) {
+        return Err("Already syncing.".into());
+    }
+    SYNC_STOP.store(false, Ordering::SeqCst);
+    let songs = sync_songs(&st, &what);
+    std::thread::spawn(move || {
+        let a2 = app.clone();
+        let res = sync::run(&r, &songs, &SYNC_STOP, &move |p| {
+            let _ = a2.emit("sync-progress", p);
+        });
+        let _ = app.emit("sync-progress", match res {
+            Ok(p) => p,
+            Err(e) => sync::Progress { finished: true, error: Some(e), ..Default::default() },
+        });
+        SYNCING.store(false, Ordering::SeqCst);
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn sync_stop() {
+    SYNC_STOP.store(true, Ordering::SeqCst);
+}
+
+/// An iPod picked by hand (when it doesn't show up by itself).
+#[tauri::command]
+fn encore_pick(root: String) -> R<encore::Device> {
+    let r = encore_root(&root)?;
+    let name = r.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| root.clone());
+    Ok(encore::Device { root, name })
+}
+
+#[tauri::command]
+fn convert_formats() -> Vec<convert::FormatInfo> {
+    convert::formats()
+}
+
+static CONVERT_STOP: AtomicBool = AtomicBool::new(false);
+
+/// Converts songs in the background ("convert-progress" events) into
+/// Gleam Media/Converted, and adds them to the library if asked.
+#[tauri::command]
+fn convert_songs(app: AppHandle, st: State<AppState>, ids: Vec<i64>, target: convert::Target, add: bool) -> R<String> {
+    let tracks: Vec<db::Track> = ids.iter().filter_map(|id| db::get_track(&st.db.lock(), *id)).collect();
+    let out = settings::gleam_media_dir().parent().map(|p| p.join("Gleam Converted")).unwrap_or_else(|| settings::data_dir().join("converted")).join(target.format.to_uppercase());
+    CONVERT_STOP.store(false, Ordering::SeqCst);
+    let out2 = out.clone();
+    std::thread::spawn(move || {
+        let total = tracks.len();
+        let mut made = Vec::new();
+        let mut errors = Vec::new();
+        for (i, t) in tracks.iter().enumerate() {
+            if CONVERT_STOP.load(Ordering::SeqCst) {
+                break;
+            }
+            let _ = app.emit("convert-progress", serde_json::json!({ "done": i, "total": total, "current": t.title }));
+            let dir = out2.join(t.artist.replace(['/', '\\', ':'], "_")).join(t.album.replace(['/', '\\', ':'], "_"));
+            match convert::convert(std::path::Path::new(&t.path), &dir, &target) {
+                Ok(p) => made.push(p.to_string_lossy().into_owned()),
+                Err(e) => errors.push(format!("{}: {e}", t.title)),
+            }
+        }
+        if add && !made.is_empty() {
+            let _ = app.emit("convert-add", made.clone());
+        }
+        let _ = app.emit("convert-progress", serde_json::json!({ "done": total, "total": total, "finished": true, "made": made.len(), "errors": errors, "folder": out2 }));
+    });
+    Ok(out.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn convert_stop() {
+    CONVERT_STOP.store(true, Ordering::SeqCst);
 }
 
 // ------------------------------------------------------------ videos, widget, cards
@@ -2188,6 +2309,7 @@ pub fn run() {
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
             dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
             stems_info, stems_install, set_stems, stems_state,
+            sync_plan, sync_run, sync_stop, encore_pick, convert_formats, convert_songs, convert_stop,
             videos, add_videos, video_played, set_song_youtube, song_youtube, open_youtube, show_widget, save_png,
             song_credits, save_credits, sound_learn, sound_search, sound_map, play_mixed, song_radio, rewind,
             karaoke_start, karaoke_hear, karaoke_stop, chords_for, record_start, record_stop,

@@ -241,6 +241,8 @@
             </div>
             <div class="dev-side">
               <button class="sbtn" id="dev-refresh">Check Again</button>
+              <button class="sbtn" id="dev-pick">Choose iPod…</button>
+              <button class="sbtn" id="venc-open">Virtual Encore</button>
             </div>
           </div>
           <div class="card">
@@ -256,9 +258,16 @@
               <button class="obtn" id="enc-prep">Prepare Encore for DJ</button>
             </div>
           </div>
-          <div class="card soon">
+          <div class="card" id="sync-card">
             <div class="card-head"><h2>Music, artwork and lyrics</h2></div>
-            <p class="lead">Copying music to Encore comes in the next update. For now, the covers and lyrics Gleam finds are saved next to your songs, so Encore shows them as soon as the songs are on your iPod.</p>
+            <p class="lead">Copies your songs to Encore in Artist and Album folders, with each album's cover and each song's lyrics. Later syncs copy only what's new or changed, and take off only songs Gleam put there.</p>
+            <div class="sync-what">
+              <label class="radio"><input type="radio" name="sync-what" value="all" checked> All music</label>
+              <label class="radio"><input type="radio" name="sync-what" value="pl"> Selected playlists</label>
+              <div class="sync-pls" id="sync-pls" hidden></div>
+            </div>
+            <div class="cap" id="sync-cap"><div class="cap-bar"><i class="cap-used"></i><i class="cap-add"></i></div><div class="muted small" id="sync-sum"></div></div>
+            <div class="dj-row"><div class="dj-meter"><div class="bar"><i id="sync-bar"></i></div><div class="muted small" id="sync-status"></div></div><button class="obtn" id="sync-go" disabled>Sync</button></div>
           </div>
         </div>
       </section>
@@ -409,6 +418,33 @@
     <div class="dlg-foot"><span class="muted small" id="fx-note" style="margin-right:auto"></span><button class="sbtn" id="fx-try" hidden>Try the Voice</button><button class="sbtn" id="fx-reset">Reset</button><button class="sbtn primary" id="fx-done">Done</button></div>
   </div>
 </div>
+<!-- converter -->
+<div class="modal" id="conv" hidden>
+  <div class="dialog small-dlg" role="dialog" aria-labelledby="conv-title">
+    <div class="dlg-body"><h2 id="conv-title">Convert</h2><p class="muted small" id="conv-sub"></p>
+      <label class="field"><span>Format</span><select id="conv-fmt"></select></label>
+      <label class="field" id="conv-kbps-row"><span>Quality</span><select id="conv-kbps"><option value="128">128 kbps</option><option value="192">192 kbps</option><option value="256" selected>256 kbps (iTunes Plus)</option><option value="320">320 kbps</option></select></label>
+      <label class="radio"><input type="checkbox" id="conv-add"> Add the converted songs to my library</label>
+      <p class="muted small">The originals stay as they are. Converting can't add back detail a low-bitrate file has lost.</p>
+      <div class="meter" id="conv-bar" hidden><i></i></div><div class="muted small" id="conv-status"></div></div>
+    <div class="dlg-foot"><button class="sbtn" id="conv-cancel">Close</button><button class="sbtn primary" id="conv-go">Convert</button></div>
+  </div>
+</div>
+<!-- Virtual Encore -->
+<div class="modal venc-modal" id="venc" hidden>
+  <div class="venc-wrap">
+    <div class="venc-body" id="venc-body">
+      <div class="venc-screen" id="venc-screen"></div>
+      <div class="venc-wheel" id="venc-wheel" aria-label="Click wheel">
+        <button class="vw vw-menu" data-k="menu">MENU</button><button class="vw vw-next" data-k="next">▶▶|</button><button class="vw vw-prev" data-k="prev">|◀◀</button><button class="vw vw-play" data-k="play">▶ ❚❚</button>
+        <button class="venc-center" data-k="select" aria-label="Select"></button>
+      </div>
+    </div>
+    <div class="venc-side"><b>Virtual Encore</b><span class="muted small">Turn the wheel (drag in a circle, scroll, or the arrow keys), click the centre to choose, MENU to go back. It plays through Gleam.</span>
+      <div class="seg" id="venc-color"><button data-c="silver" class="on">Silver</button><button data-c="black">Black</button></div>
+      <button class="sbtn" id="venc-close">Close</button></div>
+  </div>
+</div>
 <!-- Mix editor -->
 <div class="modal" id="mix" hidden>
   <div class="dialog mix-dlg" role="dialog" aria-labelledby="mix-title">
@@ -456,5 +492,6 @@
 <script src="live.js"></script>
 <script src="music.js"></script>
 <script src="discover.js"></script>
+<script src="encore.js"></script>
 </body>
 </html>

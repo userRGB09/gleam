@@ -22,6 +22,7 @@ function showMenu(x, y, ids, opts = {}) {
     ["New Playlist from Selection…", "", () => openPlaylistDialog(null, ids)],
     opts.playlist && !(PL.view && PL.view.smart) ? [one ? "Remove from Playlist" : `Remove ${ids.length} Songs from Playlist`, "", () => removeFromPlaylist(opts.playlist, ids)] : null,
     one ? [`Show in ${FOLDER_APP}`, "", () => invoke("reveal", { id: ids[0] })] : null,
+    [one ? "Convert…" : `Convert ${ids.length} Songs…`, "", () => openConvert(ids)],
     null,
     [one ? "Move to Trash…" : `Move ${ids.length} Songs to Trash…`, "", () => trashAsk(ids)],
   ];
@@ -464,9 +465,10 @@ async function renderSync() {
     $("dev-stats").innerHTML = `<span>Software: Encore</span><span>Location: ${esc(S.device.root)}</span>`;
   } else {
     $("dev-name").textContent = "No Encore connected";
-    $("dev-sub").textContent = "Connect your iPod running Encore. It shows up here once your computer mounts it.";
+    $("dev-sub").textContent = "Connect your iPod running Encore. It shows up here once your computer mounts it. If it's mounted but not found, use Choose iPod.";
     $("dev-stats").innerHTML = "";
   }
+  drawSyncCard();
 }
 
 function wireFeatures() {

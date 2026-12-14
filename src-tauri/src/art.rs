@@ -79,3 +79,8 @@ pub fn artwork_data_url(path: &Path, size: u32) -> Option<String> {
         base64::engine::general_purpose::STANDARD.encode(out.into_inner())
     ))
 }
+
+/// The cover's original bytes: embedded, else an image in the folder.
+pub fn raw_cover(path: &Path) -> Option<Vec<u8>> {
+    embedded(path).or_else(|| folder_image(path))
+}

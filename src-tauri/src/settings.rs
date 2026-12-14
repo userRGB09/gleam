@@ -37,6 +37,8 @@ pub struct Settings {
     pub dj_talk: String,
     /// Encore DJ host: "encore", "nova", "sage" or "static"
     pub dj_host: String,
+    /// what Encore Sync copies: {"all": true} or {"all": false, "playlists": [ids]}
+    pub sync: serde_json::Value,
     /// effects on the music and on the DJ's voice
     pub song_fx: crate::fx::FxSettings,
     pub voice_fx: crate::fx::FxSettings,
@@ -77,6 +79,7 @@ impl Default for Settings {
             dj_voice: String::new(),
             dj_talk: "sometimes".into(),
             dj_host: "encore".into(),
+            sync: serde_json::json!({ "all": true }),
             song_fx: Default::default(),
             voice_fx: crate::fx::preset("Announcer"),
             theme: serde_json::Value::Null,
