@@ -212,26 +212,54 @@ pub(crate) fn extract_library(data: &[u8], zip: bool, to: &Path) -> Result<(), S
 pub struct Separator {
     session: ort::session::Session,
     _env: ort::environment::Environment,
+    p: MdxParams,
 }
 
 pub(crate) static ORT_LOADED: AtomicBool = AtomicBool::new(false);
+static ENV: std::sync::Mutex<Option<ort::environment::Environment>> = std::sync::Mutex::new(None);
+
+/// ONNX Runtime allows one environment per process: Sing, Stems Pro and voice
+/// requests all share this one, made the first time any of them needs it.
+pub(crate) fn shared_env(lib: &Path) -> Result<ort::environment::Environment, String> {
+    let mut g = ENV.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = g.as_ref() {
+        return Ok(e.clone());
+    }
+    let builder = if ORT_LOADED.swap(true, Ordering::SeqCst) {
+        ort::init()
+    } else {
+        ort::init_from(lib).map_err(|e| format!("couldn't load ONNX Runtime: {e}"))?
+    };
+    let env = builder.with_name("gleam").build().map_err(|e| e.to_string())?;
+    *g = Some(env.clone());
+    Ok(env)
+}
+
+/// An MDX-Net model's spectrogram settings.
+#[derive(Clone, Copy, Debug)]
+pub struct MdxParams {
+    pub n_fft: usize,
+    pub hop: usize,
+    pub dim_f: usize,
+    pub dim_t: usize,
+    pub compensate: f32,
+}
+
+pub const KIM_VOCAL: MdxParams = MdxParams { n_fft: N_FFT, hop: HOP, dim_f: DIM_F, dim_t: DIM_T, compensate: 1.0 };
 
 impl Separator {
     pub fn load() -> Result<Separator, String> {
+        Self::load_model(&model_path(), KIM_VOCAL, "the vocal model")
+    }
+
+    /// Any MDX-Net model (Sing's vocal model, or the Stems Pro models).
+    pub fn load_model(path: &Path, p: MdxParams, what: &str) -> Result<Separator, String> {
         let lib = std::env::var("GLEAM_ORT_LIB")
             .map(PathBuf::from)
             .ok()
             .or_else(lib_path)
             .ok_or("not supported here")?;
-        let builder = if ORT_LOADED.swap(true, Ordering::SeqCst) {
-            ort::init()
-        } else {
-            ort::init_from(&lib).map_err(|e| format!("couldn't load ONNX Runtime: {e}"))?
-        };
-        let env = builder
-            .with_name("gleam-sing")
-            .build()
-            .map_err(|e| e.to_string())?;
+        let env = shared_env(&lib)?;
         let mut b = ort::session::Session::builder(&env).map_err(|e| e.to_string())?;
         if cfg!(target_os = "macos") {
             use ort::ep::coreml::{ComputeUnits, ModelFormat};
@@ -251,9 +279,9 @@ impl Separator {
             .max(1);
         b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
         let session = b
-            .commit_from_file(model_path())
-            .map_err(|e| format!("couldn't open the vocal model: {e}"))?;
-        Ok(Separator { session, _env: env })
+            .commit_from_file(path)
+            .map_err(|e| format!("couldn't open {what}: {e}"))?;
+        Ok(Separator { session, _env: env, p })
     }
 
     /// Separates the vocals from a stereo mix (interleaved, 44.1 kHz).
@@ -263,6 +291,7 @@ impl Separator {
         progress: &dyn Fn(f32),
         cancel: &AtomicBool,
     ) -> Result<Vec<f32>, String> {
+        let MdxParams { n_fft, hop, dim_f, dim_t, compensate } = self.p;
         let n = mix.len() / 2;
         let chans: [Vec<f32>; 2] = [
             mix.iter().step_by(2).copied().collect(),
@@ -272,8 +301,8 @@ impl Separator {
         let peak = mix.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
         let gain = if peak > 0.9 { 0.9 / peak } else { 1.0 };
 
-        let chunk = HOP * (DIM_T - 1);
-        let trim = N_FFT / 2;
+        let chunk = hop * (dim_t - 1);
+        let trim = n_fft / 2;
         let gen = chunk - 2 * trim;
         let pad = gen + trim - n % gen;
         let total = n + pad;
@@ -285,16 +314,16 @@ impl Separator {
                 chans[c][i - trim] * gain
             }
         };
-        let win: Vec<f32> = (0..N_FFT)
-            .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())
+        let win: Vec<f32> = (0..n_fft)
+            .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n_fft as f32).cos())
             .collect();
         let mut planner = FftPlanner::<f32>::new();
-        let fwd = planner.plan_fft_forward(N_FFT);
-        let inv = planner.plan_fft_inverse(N_FFT);
-        let bins = N_FFT / 2 + 1;
+        let fwd = planner.plan_fft_forward(n_fft);
+        let inv = planner.plan_fft_inverse(n_fft);
+        let bins = n_fft / 2 + 1;
         let mut out = vec![0.0f32; n * 2];
-        let mut input = vec![0.0f32; 4 * DIM_F * DIM_T];
-        let mut buf = vec![Complex::new(0.0f32, 0.0); N_FFT];
+        let mut input = vec![0.0f32; 4 * dim_f * dim_t];
+        let mut buf = vec![Complex::new(0.0f32, 0.0); n_fft];
         let steps = n.div_ceil(gen);
         let mut seg = vec![0.0f32; chunk];
         for (k, start) in (0..total).step_by(gen).enumerate() {
@@ -309,9 +338,9 @@ impl Separator {
                 for (i, s) in seg.iter_mut().enumerate() {
                     *s = padded(c, start + i);
                 }
-                for t in 0..DIM_T {
-                    for i in 0..N_FFT {
-                        let mut j = (t * HOP + i) as isize - (N_FFT / 2) as isize;
+                for t in 0..dim_t {
+                    for i in 0..n_fft {
+                        let mut j = (t * hop + i) as isize - (n_fft / 2) as isize;
                         if j < 0 {
                             j = -j;
                         }
@@ -324,14 +353,14 @@ impl Separator {
                         );
                     }
                     fwd.process(&mut buf);
-                    for f in 0..DIM_F {
-                        input[((2 * c) * DIM_F + f) * DIM_T + t] = buf[f].re;
-                        input[((2 * c + 1) * DIM_F + f) * DIM_T + t] = buf[f].im;
+                    for f in 0..dim_f {
+                        input[((2 * c) * dim_f + f) * dim_t + t] = buf[f].re;
+                        input[((2 * c + 1) * dim_f + f) * dim_t + t] = buf[f].im;
                     }
                 }
             }
             let tensor =
-                ort::value::TensorRef::from_array_view(([1usize, 4, DIM_F, DIM_T], &*input))
+                ort::value::TensorRef::from_array_view(([1usize, 4, dim_f, dim_t], &*input))
                     .map_err(|e| e.to_string())?;
             let outputs = self
                 .session
@@ -342,37 +371,37 @@ impl Separator {
                 .map_err(|e| e.to_string())?;
             // inverse STFT of the vocal spectrum, overlap-add
             for c in 0..2 {
-                let mut acc = vec![0.0f32; N_FFT + HOP * (DIM_T - 1)];
+                let mut acc = vec![0.0f32; n_fft + hop * (dim_t - 1)];
                 let mut wsum = vec![0.0f32; acc.len()];
-                for t in 0..DIM_T {
+                for t in 0..dim_t {
                     for b in buf.iter_mut() {
                         *b = Complex::new(0.0, 0.0);
                     }
-                    for f in 0..DIM_F {
-                        let re = y[((2 * c) * DIM_F + f) * DIM_T + t];
-                        let im = y[((2 * c + 1) * DIM_F + f) * DIM_T + t];
+                    for f in 0..dim_f {
+                        let re = y[((2 * c) * dim_f + f) * dim_t + t];
+                        let im = y[((2 * c + 1) * dim_f + f) * dim_t + t];
                         buf[f] = Complex::new(re, im);
                         if f > 0 && f < bins - 1 {
-                            buf[N_FFT - f] = Complex::new(re, -im);
+                            buf[n_fft - f] = Complex::new(re, -im);
                         }
                     }
                     inv.process(&mut buf);
-                    for i in 0..N_FFT {
+                    for i in 0..n_fft {
                         let w = win[i];
-                        acc[t * HOP + i] += buf[i].re / N_FFT as f32 * w;
-                        wsum[t * HOP + i] += w * w;
+                        acc[t * hop + i] += buf[i].re / n_fft as f32 * w;
+                        wsum[t * hop + i] += w * w;
                     }
                 }
-                // centre=True: drop N_FFT/2 at the front; keep the middle of
+                // centre=True: drop n_fft/2 at the front; keep the middle of
                 // the chunk (trim each side), which lands at start + i
                 for i in 0..gen {
-                    let src = N_FFT / 2 + trim + i;
+                    let src = n_fft / 2 + trim + i;
                     let dst = start + i; // position in the unpadded song
                     if dst >= n {
                         break;
                     }
                     let v = acc[src] / wsum[src].max(1e-8);
-                    out[dst * 2 + c] = v / gain;
+                    out[dst * 2 + c] = v / gain * compensate;
                 }
             }
             progress(((k + 1) as f32 / steps as f32).min(1.0));
@@ -398,6 +427,11 @@ pub fn cached(path: &str) -> Option<Vec<f32>> {
             .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0)
             .collect(),
     )
+}
+
+/// For Stems Pro, which shares Sing's vocals.
+pub fn store_public(path: &str, vocals: &[f32]) {
+    store(path, vocals)
 }
 
 fn store(path: &str, vocals: &[f32]) {

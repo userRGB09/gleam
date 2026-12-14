@@ -371,6 +371,7 @@ async function pollStatus() {
 async function onTrackChanged(t) {
   markPlaying();
   liveTrackChanged(t);
+  musicTrackChanged(t);
   if (!t) return;
   loadLyrics(t);
   updateFsInfo(t);
@@ -688,6 +689,7 @@ async function main() {
   initThemes();
   initMenus();
   initLive();
+  initMusic();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 

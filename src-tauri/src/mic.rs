@@ -19,6 +19,24 @@ struct Take {
 static TAKE: Mutex<Option<Take>> = Mutex::new(None);
 
 pub fn start() -> Result<(), String> {
+    start_mode(false)
+}
+
+/// Listens until stopped, keeping the last second (karaoke scoring).
+pub fn start_stream() -> Result<(), String> {
+    start_mode(true)
+}
+
+/// The last `secs` seconds heard (stream mode), mono, and the rate.
+pub fn latest(secs: f32) -> Option<(Vec<f32>, u32)> {
+    let g = TAKE.lock();
+    let t = g.as_ref()?;
+    let s = t.samples.lock();
+    let n = ((t.rate as f32 * secs) as usize).min(s.len());
+    Some((s[s.len() - n..].to_vec(), t.rate))
+}
+
+fn start_mode(ring: bool) -> Result<(), String> {
     let mut slot = TAKE.lock();
     if slot.is_some() {
         return Ok(());
@@ -45,11 +63,16 @@ pub fn start() -> Result<(), String> {
         let rate = cfg.sample_rate().0;
         let ch = cfg.channels() as usize;
         let max = rate as usize * MAX_SECS;
+        let keep = rate as usize;
         let push = move |data: &[f32]| {
             let mut s = s2.lock();
             let mut peak = 0.0f32;
+            if ring && s.len() > keep * 2 {
+                let cut = s.len() - keep;
+                s.drain(..cut);
+            }
             for f in data.chunks(ch) {
-                if s.len() >= max {
+                if !ring && s.len() >= max {
                     break;
                 }
                 let v = f.iter().sum::<f32>() / ch as f32;
@@ -116,7 +139,7 @@ pub fn start() -> Result<(), String> {
         }
         let _ = tx.send(Ok(rate));
         let t0 = std::time::Instant::now();
-        while !st2.load(Ordering::SeqCst) && t0.elapsed().as_secs() < MAX_SECS as u64 + 1 {
+        while !st2.load(Ordering::SeqCst) && (ring || t0.elapsed().as_secs() < MAX_SECS as u64 + 1) {
             std::thread::sleep(std::time::Duration::from_millis(30));
         }
         drop(stream);

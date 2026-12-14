@@ -110,6 +110,8 @@ pub enum Cmd {
     Sing(SingSettings),
     /// separated vocals for a song: stereo, interleaved, at the file's rate
     Vocals(i64, Arc<Vec<f32>>),
+    /// Stems Pro parts for a song (crate::stems::PARTS order, minus "other")
+    Stems(i64, Arc<Vec<Vec<f32>>>),
     /// a voice clip to speak over the music (stereo, OUT_RATE)
     Voice(Arc<Vec<f32>>),
     /// blend into this song right now (seconds of blend); what was queued
@@ -166,6 +168,35 @@ struct Deck {
     vocal_level: f32,
     vocals: Option<Arc<Vec<f32>>>,
     kara_lp: [[f32; 2]; 2],
+    // Stems Pro: the song's parts (crate::stems::PARTS order, "other" left
+    // out: it's whatever the rest don't cover) and their levels
+    stems: Option<Arc<Vec<Vec<f32>>>>,
+    stem_ctl: StemCtl,
+}
+
+/// Stems Pro levels: one per part, in crate::stems::PARTS order.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq)]
+pub struct StemCtl {
+    pub on: bool,
+    pub gains: [f32; 8],
+}
+
+impl Default for StemCtl {
+    fn default() -> Self {
+        StemCtl { on: false, gains: [1.0; 8] }
+    }
+}
+
+/// Recording what Gleam plays (before the volume control): blocks of
+/// stereo frames at OUT_RATE go to this channel's writer.
+pub static RECORDER: Mutex<Option<std::sync::mpsc::Sender<Vec<f32>>>> = Mutex::new(None);
+pub const RECORD_RATE: u32 = OUT_RATE;
+
+pub static STEM_CTL: Mutex<StemCtl> = Mutex::new(StemCtl { on: false, gains: [1.0; 8] });
+static STEM_MAP: Mutex<Vec<(i64, Arc<Vec<Vec<f32>>>)>> = Mutex::new(Vec::new());
+
+fn stems_for(id: i64) -> Option<Arc<Vec<Vec<f32>>>> {
+    STEM_MAP.lock().iter().find(|x| x.0 == id).map(|x| x.1.clone())
 }
 
 /// One-pole low-pass coefficient for a corner frequency.
@@ -204,6 +235,8 @@ impl Deck {
             vocal_level: 1.0,
             vocals: None,
             kara_lp: [[0.0; 2]; 2],
+            stems: None,
+            stem_ctl: StemCtl::default(),
         })
     }
 
@@ -236,6 +269,28 @@ impl Deck {
         }
         let idx = (self.pos * 2) as usize;
         self.pos += 1;
+        if self.stem_ctl.on {
+            if let Some(st) = &self.stems {
+                if st.iter().all(|p| idx + 1 < p.len()) {
+                    // mix + Σ (level - 1) × part, and "everything else" is the
+                    // mix minus the parts; Sing's vocal level still applies
+                    let g = &self.stem_ctl.gains;
+                    let mut out = [0.0f32; 2];
+                    let mut sum = [0.0f32; 2];
+                    for (k, p) in st.iter().enumerate() {
+                        let gk = if k == 0 { g[0] * self.vocal_level } else { g[k] };
+                        for c in 0..2 {
+                            sum[c] += p[idx + c];
+                            out[c] += gk * p[idx + c];
+                        }
+                    }
+                    for c in 0..2 {
+                        out[c] += g[7] * (f[c] - sum[c]);
+                    }
+                    return Some(out);
+                }
+            }
+        }
         if (self.vocal_level - 1.0).abs() > 0.001 {
             let k = self.vocal_level - 1.0;
             match &self.vocals {
@@ -282,6 +337,7 @@ impl Deck {
         if self.ended {
             return false;
         }
+        self.stem_ctl = *STEM_CTL.lock();
         let ratio = self.rate as f64 / OUT_RATE as f64;
         if self.stretch.is_none() && self.wants_stretch() {
             let mut s = Stretch::preset_default(2, OUT_RATE);
@@ -522,6 +578,8 @@ impl Mixer {
         self.song_fx.process(out);
         // the DJ's voice, with the music ducked under it
         let want = if self.voice.is_some() { 0.4 } else { 1.0 };
+        let rec = RECORDER.lock().clone();
+        let mut recbuf: Vec<f32> = if rec.is_some() { Vec::with_capacity(frames * 2) } else { Vec::new() };
         for i in 0..frames {
             self.duck += (want - self.duck) * 0.0008;
             let (mut l, mut r) = (out[i * 2] * self.duck, out[i * 2 + 1] * self.duck);
@@ -532,8 +590,18 @@ impl Mixer {
                     v.pos += 2;
                 }
             }
+            if rec.is_some() {
+                recbuf.push(l.clamp(-1.0, 1.0));
+                recbuf.push(r.clamp(-1.0, 1.0));
+            }
             out[i * 2] = (l * self.volume).clamp(-1.0, 1.0);
             out[i * 2 + 1] = (r * self.volume).clamp(-1.0, 1.0);
+        }
+        if let Some(tx) = rec {
+            // while paused nothing is written, so a recording has no gaps
+            if !self.paused {
+                let _ = tx.send(recbuf);
+            }
         }
         if self
             .voice
@@ -663,6 +731,7 @@ impl Player {
                         d.key = sing.key;
                         d.speed = sing.speed as f64;
                         d.vocals = vocals.get(&d.item.id).cloned();
+                        d.stems = stems_for(d.item.id);
                     };
                 // opens queue[i] (skipping songs that can't be read); Some(deck)
                 let open_from = |mut i: usize, status: &Mutex<Status>| -> Option<Deck> {
@@ -871,6 +940,28 @@ impl Player {
                                 }
                                 status.lock().sing_stems =
                                     m.a.as_ref().is_some_and(|a| a.vocals.is_some());
+                            }
+                            Cmd::Stems(id, data) => {
+                                {
+                                    let mut mp = STEM_MAP.lock();
+                                    mp.retain(|x| x.0 != id);
+                                    mp.push((id, data.clone()));
+                                    let current = status.lock().track_id;
+                                    while mp.len() > 3 {
+                                        if let Some(i) = mp.iter().position(|x| Some(x.0) != current && x.0 != id) {
+                                            mp.remove(i);
+                                        } else {
+                                            break;
+                                        }
+                                    }
+                                }
+                                let mut m = mixer.lock();
+                                let mm = &mut *m;
+                                for d in [&mut mm.a, &mut mm.b].into_iter().flatten() {
+                                    if d.item.id == id {
+                                        d.stems = Some(data.clone());
+                                    }
+                                }
                             }
                             Cmd::SongFx(s) => mixer.lock().song_fx.set(s),
                             Cmd::Preview(out_item, in_item, lead) => {

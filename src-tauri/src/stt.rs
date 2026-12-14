@@ -7,7 +7,6 @@
 
 use rustfft::{num_complex::Complex, FftPlanner};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
 const MODEL_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.en.tar.bz2";
 const MODEL_BYTES: u64 = 118_071_777;
@@ -280,15 +279,7 @@ pub struct Recognizer {
 impl Recognizer {
     pub fn load() -> Result<Recognizer, String> {
         let lib = ort_lib().ok_or("voice requests aren't available on this kind of computer")?;
-        let builder = if crate::sing::ORT_LOADED.swap(true, Ordering::SeqCst) {
-            ort::init()
-        } else {
-            ort::init_from(&lib).map_err(|e| format!("couldn't load ONNX Runtime: {e}"))?
-        };
-        let env = builder
-            .with_name("gleam-voice")
-            .build()
-            .map_err(|e| e.to_string())?;
+        let env = crate::sing::shared_env(&lib)?;
         let open = |f: &str| -> Result<ort::session::Session, String> {
             let threads = std::thread::available_parallelism()
                 .map(|n| n.get())

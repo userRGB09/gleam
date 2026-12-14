@@ -158,6 +158,11 @@
                 <button class="pill-btn" id="np-full-btn">Full Screen</button>
                 <button class="pill-btn" id="np-fx-btn" aria-pressed="false">Effects</button>
                 <button class="pill-btn dj-btn" id="np-dj-btn" aria-pressed="false">DJ</button>
+                <button class="pill-btn" data-tool="stems" aria-pressed="false">Stems</button>
+                <button class="pill-btn" data-tool="practice" aria-pressed="false">Practice</button>
+                <button class="pill-btn" data-tool="credits" aria-pressed="false">Credits</button>
+                <button class="pill-btn" data-tool="sleep" aria-pressed="false">Sleep</button>
+                <button class="pill-btn rec-btn" id="np-rec" aria-pressed="false" title="Record what Gleam plays"><i class="rec-dot"></i>Rec</button>
               </div>
               <div class="dj-card" id="dj-card" hidden>
                 <div class="dj-head"><span class="dj-badge">ENCORE DJ</span><b id="dj-seg"></b></div>
@@ -187,11 +192,13 @@
                   <button class="dj-chip" id="dj-talk" aria-pressed="true" title="Turn the host's commentary on or off">Commentary On</button><span class="grow"></span><button class="sbtn" id="dj-stop">Stop DJ</button></div>
               </div>
               <div class="dj-hosts" id="dj-hosts" hidden></div>
+              <div class="tool-panel" id="tool-panel" hidden></div>
               <div class="sing-panel" id="sing-panel" hidden>
                 <div class="sing-row"><span>Vocals</span><input type="range" id="sing-vocals" min="0" max="100" value="100" aria-label="Vocals"><b id="sing-vocals-v">100%</b></div>
                 <div class="sing-row"><span>Key</span><div class="stepper"><button id="sing-key-dn" aria-label="Key down">−</button><b id="sing-key-v">0</b><button id="sing-key-up" aria-label="Key up">+</button></div></div>
                 <div class="sing-row"><span>Speed</span><input type="range" id="sing-speed" min="50" max="150" value="100" step="5" aria-label="Speed"><b id="sing-speed-v">100%</b></div>
-                <div class="sing-foot"><span class="muted small" id="sing-status"></span><button class="sbtn" id="sing-reset">Reset</button></div>
+                <div class="sing-foot"><span class="muted small" id="sing-status"></span><button class="sbtn" id="kar-btn">Score Me</button><button class="sbtn" id="sing-reset">Reset</button></div>
+                <div class="kar" id="kar" hidden><div class="kar-head"><b id="kar-score">0</b><span id="kar-msg">Sing along: your notes show in gold.</span><button class="sbtn" id="kar-stop">Stop</button></div><canvas id="kar-lane" height="90"></canvas></div>
                 <div class="sing-ai" id="sing-ai" hidden>
                   <p class="small">Gleam can remove the singer much more cleanly with an AI model that runs on this computer. It's a one-time download of about 80 MB.</p>
                   <button class="sbtn primary" id="sing-get">Download AI Vocals</button>
@@ -437,5 +444,6 @@
 <script src="theme.js"></script>
 <script src="menu.js"></script>
 <script src="live.js"></script>
+<script src="music.js"></script>
 </body>
 </html>

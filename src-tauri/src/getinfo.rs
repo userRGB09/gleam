@@ -493,3 +493,17 @@ pub fn refresh(db: &parking_lot::Mutex<rusqlite::Connection>, path: &Path) {
     let conn = db.lock();
     let _ = db::upsert(&conn, &t, mtime);
 }
+
+/// The MusicBrainz recording ID saved in a song's tags, if any.
+pub fn recording_id_of(path: &str) -> Option<String> {
+    use lofty::prelude::*;
+    let f = lofty::read_from_path(path).ok()?;
+    for t in f.tags() {
+        if let Some(v) = t.get_string(&lofty::tag::ItemKey::MusicBrainzRecordingId) {
+            if v.len() >= 32 {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}

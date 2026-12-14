@@ -20,6 +20,9 @@ pub mod playlists;
 mod settings;
 pub mod sing;
 pub mod stt;
+pub mod stems;
+pub mod music;
+pub mod credits;
 mod viz;
 mod vizplug;
 
@@ -47,6 +50,7 @@ pub struct AppState {
     releases: Arc<Mutex<HashMap<String, online::ReleaseInfo>>>,
     jobs: Arc<Jobs>,
     sing: Arc<sing::Worker>,
+    stems: Arc<stems::Worker>,
     sing_settings: Mutex<player::SingSettings>,
     dj: Arc<djsession::Dj>,
 }
@@ -779,6 +783,233 @@ fn set_sing(st: State<AppState>, sing: player::SingSettings) {
             request_sing(&st, id);
         }
     }
+}
+
+// ------------------------------------------------------------ song credits
+
+/// A song's credits: saved ones, else looked up on MusicBrainz (when
+/// `lookup` is true) and saved.
+#[tauri::command]
+async fn song_credits(st: State<'_, AppState>, id: i64, lookup: bool) -> R<credits::Credits> {
+    if let Some(c) = credits::get(&st.db.lock(), id) {
+        if !c.credits.is_empty() || !lookup {
+            return Ok(c);
+        }
+    }
+    if !lookup {
+        return Ok(credits::Credits::default());
+    }
+    let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
+    let net = st.net.clone();
+    let found = tauri::async_runtime::spawn_blocking(move || -> R<Vec<credits::Credit>> {
+        let mbid = match crate::getinfo::recording_id_of(&t.path) {
+            Some(m) => Some(m),
+            None => credits::find_recording(&net, &t.title, &t.artist, t.duration)?,
+        };
+        match mbid {
+            Some(m) => credits::from_recording(&net, &m),
+            None => Ok(Vec::new()),
+        }
+    })
+    .await
+    .map_err(err)??;
+    let c = credits::Credits { credits: found, source: "musicbrainz".into() };
+    credits::put(&st.db.lock(), id, &c).map_err(err)?;
+    Ok(c)
+}
+
+#[tauri::command]
+fn save_credits(st: State<AppState>, id: i64, credits: Vec<credits::Credit>) -> R<()> {
+    let c = credits::Credits { credits: credits.into_iter().filter(|c| !c.name.trim().is_empty()).collect(), source: "edited".into() };
+    credits::put(&st.db.lock(), id, &c).map_err(err)
+}
+
+// ------------------------------------------------------------ karaoke, practice, recording
+
+/// Mono at a quarter of 44.1 kHz, plenty for pitch and chords.
+fn quarter_mono(stereo: &[f32]) -> Vec<f32> {
+    stereo.chunks(8).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect()
+}
+
+/// Starts karaoke scoring for a song: its melody (from Sing's separated
+/// vocals) and the microphone. Errors with "preparing" while Sing works.
+#[tauri::command]
+async fn karaoke_start(st: State<'_, AppState>, id: i64) -> R<Vec<f32>> {
+    let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
+    let Some(v) = sing::cached(&t.path) else {
+        if !sing::info().installed {
+            return Err("Karaoke scoring needs Sing's AI vocal model. Turn on Sing once to download it.".into());
+        }
+        st.sing.request(t.id, t.path.clone());
+        return Err("preparing".into());
+    };
+    tauri::async_runtime::spawn_blocking(mic::start_stream).await.map_err(err)??;
+    let melody = tauri::async_runtime::spawn_blocking(move || music::pitch_track(&quarter_mono(&v), sing::RATE / 4)).await.map_err(err)?;
+    Ok(melody)
+}
+
+/// The note you're singing right now (Hz, 0 if none) and how loud.
+#[tauri::command]
+fn karaoke_hear() -> (f32, f32) {
+    let Some((x, rate)) = mic::latest(0.09) else { return (0.0, 0.0) };
+    let level = (x.iter().map(|v| v * v).sum::<f32>() / x.len().max(1) as f32).sqrt();
+    // to about 11 kHz like the melody
+    let k = (rate / 11025).max(1) as usize;
+    let y: Vec<f32> = x.chunks(k).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect();
+    (music::pitch(&y, rate / k as u32), level)
+}
+
+#[tauri::command]
+fn karaoke_stop() {
+    mic::cancel();
+}
+
+static CHORDS: parking_lot::Mutex<Option<(i64, Vec<music::Chord>)>> = parking_lot::Mutex::new(None);
+
+/// The song's chords, for practice mode.
+#[tauri::command]
+async fn chords_for(st: State<'_, AppState>, id: i64) -> R<Vec<music::Chord>> {
+    if let Some((cid, c)) = CHORDS.lock().as_ref() {
+        if *cid == id {
+            return Ok(c.clone());
+        }
+    }
+    let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
+    let c = tauri::async_runtime::spawn_blocking(move || -> R<Vec<music::Chord>> {
+        let (mix, _) = sing::decode_stereo(&t.path)?;
+        Ok(music::chords(&quarter_mono(&mix), sing::RATE / 4))
+    })
+    .await
+    .map_err(err)??;
+    *CHORDS.lock() = Some((id, c.clone()));
+    Ok(c)
+}
+
+static RECORDING: parking_lot::Mutex<Option<(std::path::PathBuf, std::thread::JoinHandle<std::io::Result<f64>>)>> = parking_lot::Mutex::new(None);
+
+fn recordings_dir() -> std::path::PathBuf {
+    let d = settings::gleam_media_dir().parent().map(|p| p.join("Gleam Recordings")).unwrap_or_else(|| settings::data_dir().join("recordings"));
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Starts recording what Gleam plays, to a WAV file.
+#[tauri::command]
+fn record_start(stamp: Option<String>) -> R<String> {
+    if RECORDING.lock().is_some() {
+        return Err("Already recording.".into());
+    }
+    // the window sends its local date and time; fall back to UTC
+    let stamp = stamp.filter(|x| x.len() < 40 && x.chars().all(|c| c.is_ascii_alphanumeric() || " -.".contains(c))).unwrap_or_else(chrono_like_now);
+    let name = format!("Gleam Mix {stamp}.wav");
+    let path = recordings_dir().join(name);
+    let mut w = music::WavWriter::create(&path, player::RECORD_RATE).map_err(err)?;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<f32>>();
+    let h = std::thread::spawn(move || -> std::io::Result<f64> {
+        while let Ok(b) = rx.recv() {
+            w.write(&b)?;
+        }
+        w.finish()
+    });
+    *player::RECORDER.lock() = Some(tx);
+    *RECORDING.lock() = Some((path.clone(), h));
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// Stops recording; writes the tracklist beside the WAV. Returns its path.
+#[tauri::command]
+fn record_stop(tracklist: Vec<(f64, String)>) -> R<String> {
+    *player::RECORDER.lock() = None; // closes the channel: the writer finishes
+    let (path, h) = RECORDING.lock().take().ok_or("Not recording.")?;
+    let secs = h.join().map_err(|_| "the recorder stopped".to_string())?.map_err(err)?;
+    let fmt = |t: f64| format!("{}:{:02}:{:02}", (t / 3600.0) as u64, ((t / 60.0) as u64) % 60, (t as u64) % 60);
+    let mut txt = format!("{}\nLength {}\n\n", path.file_stem().unwrap_or_default().to_string_lossy(), fmt(secs));
+    for (t, s) in tracklist {
+        txt.push_str(&format!("{}  {}\n", fmt(t), s));
+    }
+    let _ = std::fs::write(path.with_extension("txt"), txt);
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn chrono_like_now() -> String {
+    // YYYY-MM-DD HH.MM without a date crate: from the Unix time, in UTC
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil(days);
+    format!("{y:04}-{m:02}-{d:02} {:02}.{:02}", rem / 3600, (rem / 60) % 60)
+}
+
+fn civil(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+// ------------------------------------------------------------ Stems Pro
+
+fn request_stems(st: &AppState, id: i64) {
+    let next = {
+        let q = st.player.queue.lock();
+        let i = q.iter().position(|x| x.id == id);
+        i.and_then(|i| q.get(i + 1).cloned())
+    };
+    if let Some(t) = db::get_track(&st.db.lock(), id) {
+        st.stems.request(t.id, t.path);
+    }
+    if let Some(n) = next {
+        st.stems.request(n.id, n.path);
+    }
+}
+
+#[tauri::command]
+fn stems_info() -> stems::StemsInfo {
+    stems::info()
+}
+
+#[tauri::command]
+fn stems_install(app: AppHandle, st: State<AppState>) {
+    let net = st.net.clone();
+    std::thread::spawn(move || {
+        let a2 = app.clone();
+        let res = stems::install(&net, &move |done, total| {
+            let _ = a2.emit("stems-install", serde_json::json!({ "done": done, "total": total }));
+        });
+        let _ = app.emit("stems-install", match res {
+            Ok(()) => serde_json::json!({ "finished": true }),
+            Err(e) => serde_json::json!({ "finished": true, "error": e }),
+        });
+    });
+}
+
+/// Stems Pro on or off, and each part's level (0 = off, 1 = as recorded,
+/// up to 2 = twice as loud).
+#[tauri::command]
+fn set_stems(st: State<AppState>, ctl: player::StemCtl) {
+    let mut c = ctl;
+    for g in c.gains.iter_mut() {
+        *g = g.clamp(0.0, 2.0);
+    }
+    let was = player::STEM_CTL.lock().on;
+    *player::STEM_CTL.lock() = c;
+    if c.on && !was {
+        let playing = st.player.status.lock().track_id;
+        if let Some(id) = playing {
+            request_stems(&st, id);
+        }
+    }
+}
+
+#[tauri::command]
+fn stems_state(st: State<AppState>) -> (player::StemCtl, stems::StemJob) {
+    (*player::STEM_CTL.lock(), st.stems.last.lock().clone())
 }
 
 #[tauri::command]
@@ -1656,6 +1887,7 @@ pub fn run() {
             let settings = Settings::load();
             let db = db::open()?;
             playlists::init(&db)?;
+            credits::init(&db)?;
             let db = Arc::new(Mutex::new(db));
             let handle = app.handle().clone();
             let db2 = db.clone();
@@ -1703,6 +1935,16 @@ pub fn run() {
                         }),
                     ))
                 },
+                stems: {
+                    let p3 = player_for_sing.clone();
+                    let h4 = app.handle().clone();
+                    Arc::new(stems::Worker::start(
+                        Arc::new(move |id, v| p3.send(Cmd::Stems(id, v))),
+                        Arc::new(move |js| {
+                            let _ = h4.emit("stems-progress", js);
+                        }),
+                    ))
+                },
                 sing_settings: Mutex::new(player::SingSettings::default()),
                 dj: dj.clone(),
             });
@@ -1714,6 +1956,9 @@ pub fn run() {
                     let st = h3.state::<AppState>();
                     if st.sing_settings.lock().vocals < 0.999 {
                         request_sing(&st, id);
+                    }
+                    if player::STEM_CTL.lock().on {
+                        request_stems(&st, id);
                     }
                     if st.dj.active() {
                         st.dj.on_track_started(&st.db, &st.player, id);
@@ -1736,6 +1981,9 @@ pub fn run() {
             lyrics_for, viz_plugins, viz_plugin_code, viz_gallery, viz_install_url, viz_install_file,
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
             dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
+            stems_info, stems_install, set_stems, stems_state,
+            song_credits, save_credits,
+            karaoke_start, karaoke_hear, karaoke_stop, chords_for, record_start, record_stop,
             set_window_glass, window_glass_supported, check_update, install_update, app_version, show_mini, now_playing_track, focus_main, open_url, milk_presets, milk_preset, milk_remove,
             voice_info, voice_install, voice_listen, voice_level, voice_stop,
             fx_lists, fx_preset, transition_preset, set_song_fx, set_voice_fx, dj_say,
