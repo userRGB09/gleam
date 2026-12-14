@@ -51,6 +51,10 @@
         <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true"><circle cx="4.6" cy="4.6" r="3.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M7.3 7.3l3 3" stroke="currentColor" stroke-width="1.4"/></svg>
         <input id="search" placeholder="Search" aria-label="Search your library">
       </label>
+      <button class="upd-dot" id="upd-dot" hidden title="An update is ready">Update</button>
+      <button class="gear" id="btn-mini" aria-label="Mini Player" title="Mini Player">
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="3" width="13" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="7.5" y="8" width="5.5" height="3.5" rx="1" fill="currentColor"/></svg>
+      </button>
       <button class="gear" id="btn-settings" aria-label="Settings" title="Settings">
         <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 5.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6zm6.3 3.6l-1.5-.3a5 5 0 0 1-.5 1.2l.9 1.3-1.2 1.2-1.3-.9a5 5 0 0 1-1.2.5l-.3 1.5H7.2l-.3-1.5a5 5 0 0 1-1.2-.5l-1.3.9-1.2-1.2.9-1.3a5 5 0 0 1-.5-1.2l-1.5-.3V7.2l1.5-.3a5 5 0 0 1 .5-1.2l-.9-1.3 1.2-1.2 1.3.9a5 5 0 0 1 1.2-.5l.3-1.5h1.6l.3 1.5a5 5 0 0 1 1.2.5l1.3-.9 1.2 1.2-.9 1.3a5 5 0 0 1 .5 1.2l1.5.3z" fill="currentColor"/></svg>
       </button>
@@ -254,7 +258,7 @@
   <footer class="statusbar">
     <span id="status-left"></span>
     <span id="status-mid">Loading your library…</span>
-    <span class="copy">© 1980–2008 Seventh</span>
+    <span class="copy">© 1980–2008 Seventh · <span id="ver"></span></span>
   </footer>
 </div>
 
@@ -363,10 +367,18 @@
     <div class="td-row"><span class="td-label">Base</span><div class="seg" id="td-base"><button data-v="dark">Dark (SunMetal)</button><button data-v="light">Light (Aero)</button></div></div>
     <div class="td-row"><span class="td-label">Effect</span><div class="seg" id="td-style"><button data-v="sunrays">Sunrays</button><button data-v="glass">Frosted Glass</button><button data-v="plain">Plain</button></div></div>
     <div id="td-controls" class="td-controls"></div>
+    <label class="radio"><input type="checkbox" id="td-follow"> Follow the album art: colors change with each song</label>
     <label class="radio" id="td-desktop-row"><input type="checkbox" id="td-desktop"> See the desktop through the window (real glass)</label>
   </div>
   <div class="td-foot"><button class="sbtn" id="td-reset">Reset</button><button class="sbtn" id="td-delete" hidden>Delete</button><span class="grow"></span><button class="sbtn" id="td-cancel">Cancel</button><button class="sbtn primary" id="td-use">Save &amp; Use</button></div>
 </aside>
+<!-- updates and other notices -->
+<div class="modal" id="upd" hidden>
+  <div class="dialog small-dlg upd-dlg" role="dialog" aria-labelledby="upd-title">
+    <div class="dlg-body"><div class="upd-icon" aria-hidden="true"></div><h2 id="upd-title">Check for Updates</h2><div id="upd-body"></div></div>
+    <div class="dlg-foot"><button class="sbtn" id="upd-close">Close</button><button class="sbtn primary" id="upd-go" hidden>Install and Restart</button></div>
+  </div>
+</div>
 <!-- Effects -->
 <div class="modal" id="fx" hidden>
   <div class="dialog fx-dlg" role="dialog" aria-labelledby="fx-title">
@@ -423,5 +435,7 @@
 <script src="playlists.js"></script>
 <script src="effects.js"></script>
 <script src="theme.js"></script>
+<script src="menu.js"></script>
+<script src="live.js"></script>
 </body>
 </html>

@@ -2,9 +2,12 @@ name: Build Gleam
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'update-*']
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -24,6 +27,26 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Build numbers: 1.0.4140, 1.0.4141, ... one per release on main.
+      # Other branches build as the next number without releasing.
+      - name: Version
+        id: ver
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          last=$(git tag -l 'v1.0.*' | sed 's/^v1\.0\.//' | sort -n | tail -1)
+          n=$(( ${last:-4139} + 1 ))
+          echo "version=1.0.$n" >> "$GITHUB_OUTPUT"
+          node -e '
+            const fs=require("fs"); const p="src-tauri/tauri.conf.json"; const c=JSON.parse(fs.readFileSync(p));
+            c.version=process.argv[1];
+            if (process.argv[2]==="true") { c.bundle.createUpdaterArtifacts=true; }
+            fs.writeFileSync(p, JSON.stringify(c,null,2));' "1.0.$n" "$HAS_KEY"
+          echo "Building 1.0.$n (updater signing: $HAS_KEY)"
 
       - name: Linux libraries
         if: matrix.name == 'linux'
@@ -45,10 +68,21 @@ jobs:
 
       - run: npm ci || npm install
 
-      - name: Build
+      - name: Build (and release on main)
+        uses: tauri-apps/tauri-action@v0
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACOUSTID_KEY: ${{ secrets.ACOUSTID_KEY }}
-        run: npx tauri build ${{ matrix.args }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          args: ${{ matrix.args }}
+          tagName: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && format('v{0}', steps.ver.outputs.version) || '' }}
+          releaseName: ${{ format('Gleam {0}', steps.ver.outputs.version) }}
+          releaseBody: "Gleam Media Player ${{ steps.ver.outputs.version }}. Download the installer for your computer below, or use Check for Updates in Gleam."
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true
 
       - name: Collect installers
         shell: bash

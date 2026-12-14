@@ -676,3 +676,50 @@ html[data-custom]:not([data-custom="sunrays"])[data-skin="sunmetal"] #main { bac
 
 html[data-custom="sunrays"][data-skin] #main { background: radial-gradient(circle at 0% 0%, transparent 20%, var(--panel) 75%), var(--rays), var(--panel); }
 table.t td.c-flow { padding: 0 !important; text-overflow: clip !important; overflow: visible !important; text-align: center; }
+
+/* ---------- updates, shortcuts */
+.upd-dot { font: 700 11px var(--font); padding: 3px 10px; border-radius: 11px; border: 0; color: #fff; background: linear-gradient(#3ec46d, #1f9a4b); box-shadow: 0 0 10px rgba(62,196,109,.6); animation: updpulse 2s infinite; }
+@keyframes updpulse { 50% { box-shadow: 0 0 2px rgba(62,196,109,.3); } }
+.upd-dlg { width: 440px; text-align: center; }
+.upd-icon { width: 64px; height: 64px; margin: 4px auto 8px; border-radius: 16px; background: radial-gradient(circle at 50% 30%, var(--orange-hi), var(--orange) 60%, var(--orange-dk)); box-shadow: 0 6px 18px rgba(0,0,0,.25), inset 0 1px 0 rgba(255,255,255,.7); position: relative; }
+.upd-icon::after { content: ""; position: absolute; inset: 18px; border-radius: 50%; border: 4px solid rgba(255,255,255,.9); border-top-color: transparent; }
+.upd-notes { text-align: left; max-height: 160px; overflow: auto; white-space: pre-wrap; font-size: 12px; background: var(--row-alt); padding: 8px 10px; border-radius: 6px; margin: 8px 0; }
+table.keys { width: 100%; text-align: left; font-size: 12.5px; border-collapse: collapse; }
+table.keys td { padding: 4px 6px; border-bottom: 1px solid var(--line-soft); }
+table.keys td:last-child { text-align: right; }
+kbd { font: 600 11.5px var(--font); padding: 1px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel); box-shadow: 0 1px 0 var(--line); }
+
+/* ---------- live layer */
+.tab { display: inline-flex; align-items: center; gap: 6px; }
+.tab-ic { display: inline-grid; place-items: center; width: 14px; height: 14px; }
+.tab-ic svg { width: 14px; height: 14px; }
+.eq { display: inline-flex; align-items: flex-end; gap: 1.5px; width: 13px; height: 12px; }
+.eq i { flex: 1; background: currentColor; border-radius: 1px; height: 30%; transition: height .08s linear; }
+body.is-playing .eq i:nth-child(1) { height: calc(var(--b1, .3) * 100%); }
+body.is-playing .eq i:nth-child(2) { height: calc(var(--b2, .5) * 100%); }
+body.is-playing .eq i:nth-child(3) { height: calc(var(--b3, .4) * 100%); }
+/* the playing row's number turns into a small live equalizer */
+body.is-playing table.t tr.playing td:first-child { color: transparent; position: relative; }
+body.is-playing table.t tr.playing td:first-child::after {
+  content: ""; position: absolute; left: 8px; bottom: 6px; width: 12px; height: 11px;
+  background: linear-gradient(currentColor, currentColor) 0 100% / 3px calc(var(--b1, .4) * 100%) no-repeat,
+              linear-gradient(currentColor, currentColor) 4.5px 100% / 3px calc(var(--b2, .6) * 100%) no-repeat,
+              linear-gradient(currentColor, currentColor) 9px 100% / 3px calc(var(--b3, .5) * 100%) no-repeat;
+  color: #7a3d00;
+}
+/* the play button breathes with the music */
+body.is-playing #btn-play { box-shadow: 0 0 calc(4px + var(--lvl, 0) * 18px) color-mix(in srgb, var(--orange) 80%, transparent), inset 0 1px 0 rgba(255,255,255,.7); transition: box-shadow .07s linear; }
+/* Now Playing takes on the album: its cover, blurred, behind everything */
+#v-nowplaying .np { position: relative; isolation: isolate; }
+#v-nowplaying .np::before { content: ""; position: absolute; inset: -40px; z-index: -1; background: var(--np-art, none) center / cover; filter: blur(60px) saturate(1.6); opacity: .28; transition: opacity .8s; pointer-events: none; }
+[data-skin="sunmetal"] #v-nowplaying .np::before { opacity: .38; }
+#v-nowplaying .np.np-fade::before { animation: npfade 1.2s ease; }
+@keyframes npfade { from { opacity: 0; } }
+.np-art img { box-shadow: 0 18px 50px -12px var(--art-glow, rgba(0,0,0,.4)), 0 2px 8px rgba(0,0,0,.25); transition: box-shadow 1s; }
+body.is-playing .np-art img { transform: scale(calc(1 + var(--lvl, 0) * .012)); transition: transform .08s linear, box-shadow 1s; }
+/* gentle motion everywhere */
+.sbtn, .obtn, .pill-btn, .tab, .src { transition: background .15s, box-shadow .15s, transform .1s; }
+.sbtn:active, .obtn:active, .pill-btn:active { transform: scale(.97); }
+.modal:not([hidden]) .dialog { animation: dlgin .18s ease-out; }
+@keyframes dlgin { from { opacity: 0; transform: translateY(6px) scale(.985); } }
+@media (prefers-reduced-motion: reduce) { body.is-playing .np-art img { transform: none; } .modal .dialog { animation: none !important; } }

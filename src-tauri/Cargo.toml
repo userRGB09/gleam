@@ -1,6 +1,6 @@
 [package]
 name = "gleam"
-version = "0.1.0"
+version = "1.0.4140"
 description = "Gleam Media Player by Seventh"
 authors = ["Seventh"]
 edition = "2021"
@@ -16,6 +16,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }

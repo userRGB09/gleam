@@ -12,6 +12,7 @@ pub mod getinfo;
 pub mod library;
 pub mod lyrics;
 pub mod mic;
+pub mod menu;
 pub mod mixplan;
 pub mod online;
 pub mod player;
@@ -994,6 +995,129 @@ async fn voice_stop(cancel: Option<bool>) -> R<String> {
     .map_err(err)?
 }
 
+// ------------------------------------------------------------ updates
+
+static PENDING_UPDATE: parking_lot::Mutex<Option<tauri_plugin_updater::Update>> = parking_lot::Mutex::new(None);
+
+#[derive(serde::Serialize)]
+struct UpdateInfo {
+    current: String,
+    available: Option<String>,
+    notes: String,
+    date: String,
+}
+
+/// Looks for a newer Gleam on GitHub Releases.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> R<UpdateInfo> {
+    use tauri_plugin_updater::UpdaterExt;
+    let current = app.package_info().version.to_string();
+    let up = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| format!("Couldn't check for updates: {e}"))?;
+    let info = match &up {
+        Some(u) => UpdateInfo { current: current.clone(), available: Some(u.version.clone()), notes: u.body.clone().unwrap_or_default(), date: u.date.map(|d| d.to_string()).unwrap_or_default() },
+        None => UpdateInfo { current, available: None, notes: String::new(), date: String::new() },
+    };
+    *PENDING_UPDATE.lock() = up;
+    Ok(info)
+}
+
+/// Downloads and installs the update found by check_update, with
+/// "update-progress" events, then restarts Gleam.
+#[tauri::command]
+async fn install_update(app: AppHandle) -> R<()> {
+    let up = PENDING_UPDATE.lock().take().ok_or("Check for updates first.")?;
+    let a = app.clone();
+    let mut got = 0u64;
+    up.download_and_install(
+        move |chunk, total| {
+            got += chunk as u64;
+            let _ = a.emit("update-progress", serde_json::json!({ "done": got, "total": total }));
+        },
+        || {},
+    )
+    .await
+    .map_err(|e| format!("The update didn't install: {e}"))?;
+    app.restart();
+}
+
+#[tauri::command]
+fn app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+// ------------------------------------------------------------ mini player
+
+/// The song that's playing (for the mini player and widgets).
+#[tauri::command]
+fn now_playing_track(st: State<AppState>) -> Option<db::Track> {
+    let id = st.player.status.lock().track_id?;
+    db::get_track(&st.db.lock(), id)
+}
+
+/// Opens a web page in the browser (help, reporting a problem, releases).
+#[tauri::command]
+fn open_url(url: String) -> R<()> {
+    if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"' || c == '&' && false) {
+        return Err("only https links".into());
+    }
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn focus_main(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+#[tauri::command]
+fn show_mini(app: AppHandle, show: bool) -> R<()> {
+    open_mini(&app, show)
+}
+
+fn open_mini(app: &AppHandle, show: bool) -> R<()> {
+    if let Some(w) = app.get_webview_window("mini") {
+        if show {
+            let _ = w.show();
+            let _ = w.set_focus();
+        } else {
+            let _ = w.close();
+        }
+        return Ok(());
+    }
+    if !show {
+        return Ok(());
+    }
+    let w = tauri::WebviewWindowBuilder::new(app, "mini", tauri::WebviewUrl::App("mini.html".into()))
+        .title("Gleam Mini Player")
+        .inner_size(380.0, 118.0)
+        .min_inner_size(300.0, 118.0)
+        .max_inner_size(620.0, 118.0)
+        .decorations(false)
+        .transparent(cfg!(any(target_os = "macos", target_os = "windows")))
+        .always_on_top(true)
+        .skip_taskbar(false)
+        .build()
+        .map_err(err)?;
+    #[cfg(target_os = "macos")]
+    let _ = &w;
+    #[cfg(not(target_os = "macos"))]
+    {
+        // the menu bar belongs to the main window, not the mini player (on a
+        // Mac it is the app's own and stays at the top of the screen)
+        let _ = w.remove_menu();
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------ desktop glass
 
 /// See-through window glass: macOS vibrancy, Windows 11 Mica (or Acrylic).
@@ -1497,6 +1621,15 @@ fn viz(st: State<AppState>, bands: usize) -> viz::VizFrame {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .on_menu_event(|app, ev| {
+            let id = ev.id().0.clone();
+            if id == "mini" {
+                let _ = open_mini(app, true);
+            }
+            let _ = app.emit_to("main", "menu", id);
+        })
         .setup(|app| {
             // automated UI tests only: runs a script file in the window each
             // time it changes (off unless GLEAM_TEST_SCRIPT is set)
@@ -1515,6 +1648,10 @@ pub fn run() {
                         }
                     }
                 });
+            }
+            let version = app.package_info().version.to_string();
+            if let Ok(m) = menu::build(app.handle(), &version) {
+                let _ = app.set_menu(m);
             }
             let settings = Settings::load();
             let db = db::open()?;
@@ -1599,7 +1736,7 @@ pub fn run() {
             lyrics_for, viz_plugins, viz_plugin_code, viz_gallery, viz_install_url, viz_install_file,
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
             dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
-            set_window_glass, window_glass_supported, milk_presets, milk_preset, milk_remove,
+            set_window_glass, window_glass_supported, check_update, install_update, app_version, show_mini, now_playing_track, focus_main, open_url, milk_presets, milk_preset, milk_remove,
             voice_info, voice_install, voice_listen, voice_level, voice_stop,
             fx_lists, fx_preset, transition_preset, set_song_fx, set_voice_fx, dj_say,
             playlists_list, playlist_templates, playlist_create, playlist_rename, playlist_set_rules,

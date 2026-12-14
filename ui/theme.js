@@ -18,6 +18,7 @@ const THEME_DEFAULT = {
   transparency: 0, // 0..90 (%)
   blur: 18, // px
   desktop: false, // see the desktop through the window (macOS, Windows)
+  followArt: false, // hue and accent follow the cover that's playing
 };
 
 const THEME_PRESETS = [
@@ -160,6 +161,7 @@ function drawThemeDesigner() {
   $("td-base").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === t.base));
   $("td-style").querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.v === t.style));
   $("td-desktop").checked = !!t.desktop;
+  $("td-follow").checked = !!t.followArt;
   $("td-presets").innerHTML = [...THEME_PRESETS, ...(S.settings.custom_themes || [])].map((p, i) => {
     const v = themeVars(p);
     return `<button data-i="${i}" title="${esc(p.name)}"><span class="sw" style="background:linear-gradient(135deg, ${v["--chrome-top"]}, ${v["--bg"]} 55%, ${v["--orange"]})"></span>${esc(p.name)}</button>`;
@@ -194,6 +196,14 @@ function wireThemeDesigner() {
     drawThemeDesigner();
     applyTheme(TD.t);
   }));
+  $("td-follow").onchange = (e) => {
+    TD.t.followArt = e.target.checked;
+    const c = typeof LIVE !== "undefined" && LIVE.artColor;
+    if (TD.t.followArt && c) { TD.t.hue = c.hue; TD.t.accent = c.hue; TD.t.saturation = Math.max(35, Math.min(85, c.sat)); }
+    drawThemeDesigner();
+    applyTheme(TD.t);
+    if (TD.t.followArt) setStatus(c ? "Colors now follow the album art" : "Colors will follow the album art once a song plays");
+  };
   $("td-desktop").onchange = (e) => {
     TD.t.desktop = e.target.checked;
     if (TD.t.desktop && TD.t.transparency < 30) TD.t.transparency = 40;

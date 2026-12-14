@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gleam Mini Player</title>
+<style>
+  :root { --a: #f7931e; --a2: #ffd39a; --bg1: #2a2420; --bg2: #120f0d; --text: #fff6ec; --muted: rgba(255,246,236,.62); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: transparent; font: 13px "Inter", -apple-system, "Segoe UI", system-ui, sans-serif; color: var(--text); overflow: hidden; user-select: none; -webkit-user-select: none; }
+  .mini { position: absolute; inset: 0; border-radius: 14px; overflow: hidden; display: flex; align-items: center; gap: 12px; padding: 10px 12px;
+    background: linear-gradient(180deg, var(--bg1), var(--bg2)); box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(255,255,255,.08); }
+  .mini::before { content: ""; position: absolute; inset: 0; background: var(--glow, none); opacity: .55; pointer-events: none; transition: background 1.2s; }
+  .gloss { position: absolute; left: 0; right: 0; top: 0; height: 46%; background: linear-gradient(180deg, rgba(255,255,255,.14), transparent); pointer-events: none; }
+  .art { position: relative; width: 96px; height: 96px; flex: none; border-radius: 8px; background: #000 center/cover; box-shadow: 0 4px 14px rgba(0,0,0,.5), 0 0 0 1px rgba(255,255,255,.12); }
+  .art canvas { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 34px; border-radius: 0 0 8px 8px; }
+  .info { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+  .t { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ar { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: -4px; }
+  .row { display: flex; align-items: center; gap: 8px; }
+  button { border: 0; background: none; color: var(--text); cursor: pointer; padding: 0; display: grid; place-items: center; }
+  .b { width: 28px; height: 28px; border-radius: 50%; }
+  .b:hover { background: rgba(255,255,255,.12); }
+  .play { width: 34px; height: 34px; border-radius: 50%; background: radial-gradient(circle at 50% 30%, var(--a2), var(--a) 60%); box-shadow: 0 0 12px color-mix(in srgb, var(--a) 60%, transparent), inset 0 1px 0 rgba(255,255,255,.7); color: #2a1300; }
+  .bar { flex: 1; height: 4px; border-radius: 2px; background: rgba(255,255,255,.16); position: relative; cursor: pointer; }
+  .bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: linear-gradient(90deg, var(--a), var(--a2)); }
+  .time { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; width: 34px; text-align: right; }
+  .top { position: absolute; top: 6px; right: 8px; display: flex; gap: 4px; z-index: 3; opacity: 0; transition: opacity .2s; }
+  .mini:hover .top { opacity: 1; }
+  .top button { width: 18px; height: 18px; border-radius: 50%; background: rgba(255,255,255,.14); font-size: 11px; }
+  .drag { position: absolute; inset: 0; }
+</style>
+</head>
+<body>
+<div class="mini" id="mini">
+  <div class="drag" data-tauri-drag-region></div>
+  <div class="gloss"></div>
+  <div class="art" id="art"><canvas id="viz" width="192" height="68"></canvas></div>
+  <div class="info">
+    <div class="t" id="title" data-tauri-drag-region>Gleam</div>
+    <div class="ar" id="artist" data-tauri-drag-region>Nothing playing</div>
+    <div class="row">
+      <button class="b" id="prev" aria-label="Previous"><svg width="14" height="14" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5h2v14H6zM20 5v14L9 12z"/></svg></button>
+      <button class="play" id="pp" aria-label="Play or pause"><svg id="pp-i" width="16" height="16" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4v16l13-8z"/></svg></button>
+      <button class="b" id="next" aria-label="Next"><svg width="14" height="14" viewBox="0 0 24 24"><path fill="currentColor" d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg></button>
+      <div class="bar" id="bar"><i id="fill"></i></div>
+      <span class="time" id="time">0:00</span>
+    </div>
+  </div>
+  <div class="top"><button id="big" title="Back to the full player" aria-label="Back to the full player">⤢</button><button id="close" title="Close" aria-label="Close">✕</button></div>
+</div>
+<script>
+"use strict";
+const { invoke } = window.__TAURI__.core;
+const $ = (id) => document.getElementById(id);
+let st = null, trackId = null;
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const PLAY = "M7 4v16l13-8z", PAUSE = "M6 4h4v16H6zM14 4h4v16h-4z";
+
+// colors from the cover: the mini player takes on the album's mood
+function tint(url) {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement("canvas"); c.width = c.height = 16;
+    const x = c.getContext("2d"); x.drawImage(img, 0, 0, 16, 16);
+    const d = x.getImageData(0, 0, 16, 16).data;
+    let best = null, bs = -1;
+    for (let i = 0; i < d.length; i += 4) {
+      const [r, g, b] = [d[i], d[i + 1], d[i + 2]];
+      const mx = Math.max(r, g, b), mn = Math.min(r, g, b), s = mx ? (mx - mn) / mx : 0;
+      const score = s * (mx / 255);
+      if (score > bs) { bs = score; best = [r, g, b]; }
+    }
+    if (!best) return;
+    const [r, g, b] = best;
+    document.documentElement.style.setProperty("--a", `rgb(${r},${g},${b})`);
+    document.documentElement.style.setProperty("--a2", `rgb(${Math.min(255, r + 90)},${Math.min(255, g + 90)},${Math.min(255, b + 90)})`);
+    $("mini").style.setProperty("--glow", `radial-gradient(120% 140% at 0% 50%, rgba(${r},${g},${b},.55), transparent 60%)`);
+  };
+  img.src = url;
+}
+
+async function refresh() {
+  st = await invoke("status").catch(() => null);
+  if (!st) return;
+  $("pp-i").querySelector("path").setAttribute("d", st.state === "playing" ? PAUSE : PLAY);
+  $("fill").style.width = st.duration ? `${(st.position / st.duration) * 100}%` : "0";
+  $("time").textContent = fmt(st.position || 0);
+  if (st.track_id !== trackId) {
+    trackId = st.track_id;
+    const t = trackId != null ? await invoke("now_playing_track").catch(() => null) : null;
+    $("title").textContent = t ? t.title : "Gleam";
+    $("artist").textContent = t ? `${t.artist}${t.album ? " — " + t.album : ""}` : "Nothing playing";
+    const art = trackId != null ? await invoke("artwork", { id: trackId, size: 192 }).catch(() => null) : null;
+    $("art").style.backgroundImage = art ? `url("${art}")` : "";
+    if (art) tint(art);
+  }
+}
+setInterval(refresh, 400);
+refresh();
+
+const cv = $("viz"), cx = cv.getContext("2d");
+async function draw() {
+  if (st && st.state === "playing") {
+    const f = await invoke("viz", { bands: 16 }).catch(() => null);
+    cx.clearRect(0, 0, cv.width, cv.height);
+    if (f && f.bands) {
+      const g = cx.createLinearGradient(0, cv.height, 0, 0);
+      g.addColorStop(0, "rgba(255,255,255,.15)"); g.addColorStop(1, "rgba(255,255,255,.85)");
+      cx.fillStyle = g;
+      const n = f.bands.length, w = cv.width / n;
+      f.bands.forEach((v, i) => { const h = Math.max(2, v * cv.height); cx.fillRect(i * w + 2, cv.height - h, w - 4, h); });
+    }
+  } else cx.clearRect(0, 0, cv.width, cv.height);
+  setTimeout(() => requestAnimationFrame(draw), 40);
+}
+draw();
+
+$("pp").onclick = () => invoke("transport", { action: "toggle" });
+$("next").onclick = () => invoke("transport", { action: "next" });
+$("prev").onclick = () => invoke("transport", { action: "prev" });
+$("bar").onclick = (e) => { if (st && st.duration) { const r = $("bar").getBoundingClientRect(); invoke("seek", { secs: ((e.clientX - r.left) / r.width) * st.duration }); } };
+$("close").onclick = () => invoke("show_mini", { show: false });
+$("big").onclick = async () => { await invoke("focus_main").catch(() => {}); invoke("show_mini", { show: false }); };
+document.addEventListener("keydown", (e) => { if (e.key === " ") { e.preventDefault(); $("pp").click(); } });
+</script>
+</body>
+</html>
