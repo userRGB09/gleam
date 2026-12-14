@@ -47,6 +47,14 @@ Stage 1 (this build):
   - Mixes beatmatched and in key. It picks a transition that suits the move (a rise when the energy lifts, an echo-out when keys clash).
   - What it doesn't do: it never changes a song's key, and tempo changes last only for a blend. Sing's Key and Speed are off while the DJ plays.
   - Everything runs on your computer.
+- **1.0.4140, the big update:**
+  - Version numbers (1.0.XXXX), **Check for Updates**, real menus (Mac menu bar, or under the title bar), the **mini player**, a **desktop widget**, **album art themes**, and live icons that move with the music.
+  - **Stems Pro:** split a song into vocals, bass, the drum kit (kick, snare, toms, hi-hats, cymbals) and everything else, and turn each up, down or off while it plays. Vocals, drums and bass are AI (MDX-Net); the kit is split by sound.
+  - **Karaoke scoring**, **Practice mode** (A–B loop, slow down, mute your part, live chords), **song credits**, **recording your mixes**, and **Sleep & Wake**.
+  - **Search by sound** ("rainy night synth"), **song radio**, the **Mood Map**, **Albumgaze**, **Gleam Rewind**, **lyric cards**, and **quality badges**.
+  - **Music videos:** a 2007-style watch page, videos in Now Playing that blend in Encore DJ (Video DJ), canvas loops, and YouTube links.
+  - **Encore Sync** (music, covers, lyrics), **Virtual Encore**, and the **converter** (MP3, FLAC, WAV, AIFF; AAC and Apple Lossless on a Mac).
+  - **Gleam Messenger:** profiles for Gleamers with a Best Friend star, a feed, guestbooks, DMs with emoji, nudges and games, listening parties, shared DJ sets and Gleam Charts. Plus the **Marketplace** for independent artists. See `docs/ONLINE-SETUP.md` to set up the server.
 - **Crossfade** between songs (Settings), up to 12 seconds.
 
 Coming next:

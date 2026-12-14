@@ -20,3 +20,8 @@ copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS
 IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
 
 MilkDrop was created by Ryan Geiss.
+
+Gleam Messenger and the Marketplace use:
+
+- supabase-js 2.120.0 (MIT License, Copyright (c) 2020 Supabase)
+  https://github.com/supabase/supabase-js

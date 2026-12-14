@@ -379,6 +379,7 @@ async function onTrackChanged(t) {
   liveTrackChanged(t);
   musicTrackChanged(t);
   discoverTrackChanged(t);
+  onlineTrackChanged(t);
   if (!t) return;
   loadLyrics(t);
   updateFsInfo(t);
@@ -550,7 +551,9 @@ function drawViz(ctx, frame, w, h, dpr) {
 function showTab(tab) {
   S.tab = tab;
   document.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
-  for (const v of ["home", "library", "nowplaying", "sync"]) $("v-" + v).hidden = v !== tab;
+  for (const v of ["home", "library", "nowplaying", "sync", "social", "store"]) $("v-" + v).hidden = v !== tab;
+  if (tab === "social") renderSocial();
+  if (tab === "store") renderStore();
   document.querySelectorAll(".src").forEach((b) => {
     const s = b.dataset.src;
     b.classList.toggle("on", (tab === "library" && s === S.source) || (tab !== "library" && s === tab));
@@ -707,6 +710,7 @@ async function main() {
   initMusic();
   initDiscover();
   initEncore();
+  initOnline();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 

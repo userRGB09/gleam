@@ -246,3 +246,27 @@ mod tests {
         }
     }
 }
+
+/// A 30-second MP3 preview from the middle of a song, faded in and out
+/// (for the Marketplace).
+pub fn preview_mp3(src: &Path) -> Result<Vec<u8>, String> {
+    let (x, rate, ch) = decode(src)?;
+    let c = ch as usize;
+    let n = x.len() / c;
+    let len = (rate as usize * 30).min(n);
+    let start = (n.saturating_sub(len)) * 2 / 5;
+    let fade = rate as usize * 2;
+    let mut y: Vec<f32> = Vec::with_capacity(len * 2);
+    for i in 0..len {
+        let g = (i.min(len - i) as f32 / fade as f32).min(1.0);
+        let f = (start + i) * c;
+        let (l, r) = if c == 1 { (x[f], x[f]) } else { (x[f], x[f + 1]) };
+        y.push(l * g);
+        y.push(r * g);
+    }
+    let tmp = std::env::temp_dir().join(format!("gleam-preview-{}.mp3", std::process::id()));
+    write_mp3(&tmp, &y, rate, 2, 128)?;
+    let b = std::fs::read(&tmp).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp);
+    b
+}

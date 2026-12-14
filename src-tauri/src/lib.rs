@@ -1005,6 +1005,75 @@ fn convert_stop() {
     CONVERT_STOP.store(true, Ordering::SeqCst);
 }
 
+// ------------------------------------------------------------ Gleam online (Supabase)
+
+/// Uploads a file (or bytes) to Supabase Storage as the signed-in user.
+#[tauri::command]
+async fn cloud_upload(base: String, key: String, token: String, bucket: String, object: String, file: Option<String>, data: Option<String>, content_type: String) -> R<String> {
+    use base64::Engine;
+    if !base.starts_with("https://") || !base.ends_with(".supabase.co") {
+        return Err("not Gleam's server".into());
+    }
+    let bytes = match (file, data) {
+        (Some(f), _) => std::fs::read(&f).map_err(err)?,
+        (None, Some(d)) => base64::engine::general_purpose::STANDARD.decode(d.split_once(',').map(|x| x.1).unwrap_or(&d)).map_err(err)?,
+        _ => return Err("nothing to upload".into()),
+    };
+    let url = format!("{base}/storage/v1/object/{bucket}/{}", object.split('/').map(|p| urlencoding::encode(p).into_owned()).collect::<Vec<_>>().join("/"));
+    tauri::async_runtime::spawn_blocking(move || {
+        ureq::post(&url)
+            .set("Authorization", &format!("Bearer {token}"))
+            .set("apikey", &key)
+            .set("Content-Type", &content_type)
+            .set("x-upsert", "true")
+            .send_bytes(&bytes)
+            .map_err(|e| format!("The upload didn't work: {e}"))?;
+        Ok(object)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Downloads a bought Marketplace song (a signed link) and adds it to the
+/// library.
+#[tauri::command]
+async fn cloud_download(app: AppHandle, url: String, name: String) -> R<String> {
+    if !url.starts_with("https://") || !url.contains(".supabase.co/storage/") {
+        return Err("not a Marketplace link".into());
+    }
+    let safe: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).take(120).collect();
+    let path = std::env::temp_dir().join("gleam-market").join(safe);
+    let p2 = path.clone();
+    tauri::async_runtime::spawn_blocking(move || -> R<()> {
+        let r = ureq::get(&url).call().map_err(|e| format!("The download didn't work: {e}"))?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut r.into_reader(), &mut buf).map_err(err)?;
+        std::fs::create_dir_all(p2.parent().unwrap()).map_err(err)?;
+        std::fs::write(&p2, buf).map_err(err)
+    })
+    .await
+    .map_err(err)??;
+    let _ = app.emit("cloud-downloaded", path.to_string_lossy().to_string());
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// A 30-second preview of a song, as a base64 MP3.
+#[tauri::command]
+async fn make_preview(path: String) -> R<String> {
+    use base64::Engine;
+    let b = tauri::async_runtime::spawn_blocking(move || convert::preview_mp3(std::path::Path::new(&path))).await.map_err(err)??;
+    Ok(base64::engine::general_purpose::STANDARD.encode(b))
+}
+
+/// The cover of a song file (for a Marketplace listing), as a base64 JPEG.
+#[tauri::command]
+fn cover_jpeg(path: String) -> Option<String> {
+    use base64::Engine;
+    let raw = art::raw_cover(std::path::Path::new(&path))?;
+    let jpg = art::to_baseline_jpeg(&raw, 600)?;
+    Some(base64::engine::general_purpose::STANDARD.encode(jpg))
+}
+
 // ------------------------------------------------------------ videos, widget, cards
 
 #[tauri::command]
@@ -2309,6 +2378,7 @@ pub fn run() {
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
             dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
             stems_info, stems_install, set_stems, stems_state,
+            cloud_upload, cloud_download, make_preview, cover_jpeg,
             sync_plan, sync_run, sync_stop, encore_pick, convert_formats, convert_songs, convert_stop,
             videos, add_videos, video_played, set_song_youtube, song_youtube, open_youtube, show_widget, save_png,
             song_credits, save_credits, sound_learn, sound_search, sound_map, play_mixed, song_radio, rewind,

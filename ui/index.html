@@ -71,6 +71,8 @@
     <button class="tab" data-tab="nowplaying">Now Playing</button>
     <button class="tab on" data-tab="library">Library</button>
     <button class="tab" data-tab="sync">Sync</button>
+    <button class="tab" data-tab="social">Gleamers <span class="tab-badge" id="msg-badge" hidden></span></button>
+    <button class="tab" data-tab="store">Marketplace</button>
   </nav>
 
   <div class="body">
@@ -230,6 +232,8 @@
         </div>
       </section>
       <!-- SYNC -->
+      <section class="view" id="v-social" hidden><div class="gm" id="gm"></div></section>
+      <section class="view" id="v-store" hidden><div class="mk" id="mk"></div></section>
       <section class="view" id="v-sync" hidden>
         <div class="sync-wrap">
           <div class="card dev-card">
@@ -493,5 +497,8 @@
 <script src="music.js"></script>
 <script src="discover.js"></script>
 <script src="encore.js"></script>
+<script src="vendor/supabase.js"></script>
+<script src="cloud-config.js"></script>
+<script src="online.js"></script>
 </body>
 </html>
