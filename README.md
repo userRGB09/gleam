@@ -14,11 +14,23 @@ Stage 1 (this build):
 - **Ratings and play counts.**
 - **Skins:** Classic White (default) and SunMetal.
 
+- **Get Info and Look Up** (right-click a song or album): finds the album on MusicBrainz, or recognizes untagged songs by their sound with AcoustID. You check the changes before they're saved. Also adds the front cover from Cover Art Archive (saved as a JPEG that Encore can display) and timed lyrics from LRCLIB (saved as `.lrc` files for Sing on Encore).
+- **Fix Missing Info**: looks up every album that's missing its cover, year or genre. Sure matches are saved right away; the rest wait in Needs Review. Gleam never renames songs in a batch without asking.
+- **Duplicates**: finds songs that are in the library more than once (same recording, same audio, or identical files) and keeps the best copy. The extras go to the Trash, never straight to deletion.
+- **Encore DJ prep** (Sync tab): works out each song's tempo, beat grid, key (Camelot), energy and mix points, then writes `/.rockbox/encore/analysis.txt` to a connected Encore. It uses the same format and cache as Gleam Prep.
+
 Coming next:
 
-1. Get Info: MusicBrainz, AcoustID, Cover Art Archive, LRCLIB.
-2. Encore sync and DJ prep.
-3. Virtual Encore.
+1. Copying music, covers and lyrics to Encore (Sync).
+2. Virtual Encore.
+3. A converter, in the spirit of XLD and fre:ac.
+
+### Online services
+
+Gleam names itself (`GleamMediaPlayer/<version> ( https://github.com/userRGB09/gleam )`) on every request, and sends MusicBrainz at most one request per second, as MusicBrainz asks.
+
+- **Built-in AcoustID key:** Gleam's own key comes from the `ACOUSTID_KEY` repository secret when GitHub builds the app. It is never stored in the code.
+- **Your own AcoustID key:** from 2027, AcoustID also asks each person for their own free key. Enter yours in Settings → Online.
 
 ## Download
 

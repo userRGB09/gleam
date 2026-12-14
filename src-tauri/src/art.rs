@@ -38,6 +38,29 @@ fn folder_image(path: &Path) -> Option<Vec<u8>> {
     None
 }
 
+/// Whether the song's folder has a cover image file.
+pub fn has_folder_image(path: &Path) -> bool {
+    let Some(dir) = path.parent() else { return false };
+    let Ok(rd) = std::fs::read_dir(dir) else { return false };
+    rd.filter_map(Result::ok).any(|e| {
+        let p = e.path();
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        FOLDER_NAMES.contains(&stem.as_str()) && matches!(ext.as_str(), "jpg" | "jpeg" | "png")
+    })
+}
+
+/// Re-encodes any image as a baseline (not progressive) JPEG no larger than
+/// `max` pixels: the only kind of JPEG Encore's decoder can show.
+pub fn to_baseline_jpeg(raw: &[u8], max: u32) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(raw).ok()?;
+    let img = if img.width() > max || img.height() > max { img.resize(max, max, image::imageops::FilterType::Lanczos3) } else { img };
+    let mut out = Vec::new();
+    let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90);
+    enc.encode_image(&img.to_rgb8()).ok()?;
+    Some(out)
+}
+
 /// Artwork for a song as a `data:` URL, scaled to fit `size` pixels.
 pub fn artwork_data_url(path: &Path, size: u32) -> Option<String> {
     let raw = embedded(path).or_else(|| folder_image(path))?;

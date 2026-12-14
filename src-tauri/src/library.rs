@@ -1,6 +1,7 @@
 //! Finding music: scanning folders, reading tags, watching for changes and
 //! (in "organize" mode) copying music into Gleam's own folder.
 
+use crate::db::{MISSING_ALBUM, MISSING_ARTIST, MISSING_ART, MISSING_GENRE, MISSING_NUMBER, MISSING_TITLE, MISSING_YEAR};
 use crate::db::{self, Track};
 use lofty::prelude::*;
 use lofty::probe::Probe;
@@ -26,7 +27,7 @@ pub fn is_audio(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn mtime_of(p: &Path) -> i64 {
+pub fn mtime_of(p: &Path) -> i64 {
     std::fs::metadata(p)
         .and_then(|m| m.modified())
         .ok()
@@ -46,9 +47,17 @@ pub fn read_track(p: &Path) -> Track {
         added: now(),
         ..Default::default()
     };
+    t.size = std::fs::metadata(p).map(|m| m.len() as i64).unwrap_or(0);
+    let mut has_pic = false;
     if let Ok(tagged) = Probe::open(p).and_then(|pr| pr.read()) {
-        t.duration = tagged.properties().duration().as_secs_f64();
+        let props = tagged.properties();
+        t.duration = props.duration().as_secs_f64();
+        t.bitrate = props.audio_bitrate().or(props.overall_bitrate()).unwrap_or(0) as i64;
+        t.format = format_name(p, &tagged);
+        has_pic = tagged.tags().iter().any(|tag| !tag.pictures().is_empty());
         if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+            t.mb_recording = tag.get_string(&ItemKey::MusicBrainzRecordingId).unwrap_or("").to_string();
+            t.mb_release = tag.get_string(&ItemKey::MusicBrainzReleaseId).unwrap_or("").to_string();
             t.title = tag.title().map(|s| s.trim().to_string()).unwrap_or_default();
             t.artist = tag.artist().map(|s| s.trim().to_string()).unwrap_or_default();
             t.album = tag.album().map(|s| s.trim().to_string()).unwrap_or_default();
@@ -62,6 +71,14 @@ pub fn read_track(p: &Path) -> Track {
                 .unwrap_or_default();
         }
     }
+    let m = |empty: bool, bit: i64| if empty { bit } else { 0 };
+    t.missing = m(t.title.is_empty(), MISSING_TITLE)
+        | m(t.album.is_empty(), MISSING_ALBUM)
+        | m(t.artist.is_empty(), MISSING_ARTIST)
+        | m(t.year == 0, MISSING_YEAR)
+        | m(t.genre.is_empty(), MISSING_GENRE)
+        | m(t.track == 0, MISSING_NUMBER)
+        | m(!has_pic && !crate::art::has_folder_image(p), MISSING_ART);
     if t.title.is_empty() {
         t.title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     }
@@ -76,6 +93,33 @@ pub fn read_track(p: &Path) -> Track {
         t.artist = "Unknown Artist".into();
     }
     t
+}
+
+fn format_name(p: &Path, tagged: &lofty::file::TaggedFile) -> String {
+    use lofty::file::FileType;
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match tagged.file_type() {
+        FileType::Mpeg => "MP3".into(),
+        FileType::Flac => "FLAC".into(),
+        FileType::Vorbis => "Ogg Vorbis".into(),
+        FileType::Opus => "Opus".into(),
+        FileType::Wav => "WAV".into(),
+        FileType::Aiff => "AIFF".into(),
+        FileType::Mp4 | FileType::Aac => {
+            // ALAC files carry a much higher bitrate than any AAC file
+            if tagged.properties().audio_bitrate().unwrap_or(0) > 400 && ext != "aac" {
+                "Apple Lossless".into()
+            } else {
+                "AAC".into()
+            }
+        }
+        _ => ext.to_ascii_uppercase(),
+    }
+}
+
+/// Lossless formats keep every bit of the original recording.
+pub fn is_lossless(format: &str) -> bool {
+    matches!(format, "FLAC" | "Apple Lossless" | "WAV" | "AIFF")
 }
 
 #[derive(Clone, Copy, Default, serde::Serialize)]

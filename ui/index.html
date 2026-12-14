@@ -71,6 +71,8 @@
       <div class="h">LIBRARY</div>
       <button class="src" data-src="home">Home</button>
       <button class="src on" data-src="music">Music</button>
+      <button class="src" data-src="dupes">Duplicates</button>
+      <button class="src" data-src="review" id="src-review" hidden>Needs Review <span class="badge" id="review-count"></span></button>
       <div class="h">PLAYLISTS</div>
       <button class="src" data-src="recent">Recently Added</button>
       <button class="src" data-src="top">Top Rated</button>
@@ -119,6 +121,7 @@
         <div class="crumbs">
           <span id="crumb">Library <b>›</b> Music <b>›</b> <strong>All Music</strong></span>
           <div class="crumb-btns">
+            <button class="sbtn" id="btn-fix" title="Look up covers, years and genres for albums that are missing them">Fix Missing Info…</button>
             <button class="sbtn" id="btn-add">Add Music…</button>
             <button class="sbtn" id="btn-rescan">Rescan</button>
           </div>
@@ -156,9 +159,35 @@
 
       <!-- SYNC -->
       <section class="view" id="v-sync" hidden>
-        <div class="empty-state">
-          <div class="es-title">Encore sync is coming next</div>
-          <p>The next Gleam update copies music, artwork, lyrics and Encore DJ data to your Encore, with a capacity bar like the one in the mockups.</p>
+        <div class="sync-wrap">
+          <div class="card dev-card">
+            <div class="ipod" aria-hidden="true"><div class="ipod-screen"><i></i><i></i><i></i></div><div class="ipod-wheel"><b></b></div></div>
+            <div class="dev-text">
+              <h1 id="dev-name">No Encore connected</h1>
+              <div id="dev-sub" class="muted">Connect your iPod running Encore. It shows up here once your computer mounts it.</div>
+              <div class="dev-stats" id="dev-stats"></div>
+            </div>
+            <div class="dev-side">
+              <button class="sbtn" id="dev-refresh">Check Again</button>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Encore DJ</h2></div>
+            <p class="lead">Gleam listens to each song once to find its tempo, beat grid, key, energy, and where the intro ends and the outro starts. Encore DJ uses this to mix songs in time and in key.</p>
+            <div class="dj-row">
+              <div class="dj-meter"><div class="bar"><i id="dj-bar"></i></div><div class="muted" id="dj-count"></div></div>
+              <button class="obtn" id="dj-analyze">Analyze Library</button>
+            </div>
+            <div class="muted small" id="dj-current"></div>
+            <div class="dj-row dev-only" id="enc-row" hidden>
+              <div class="dj-meter"><div class="bar"><i id="enc-bar"></i></div><div class="muted" id="enc-status">Writes DJ data for every song on your Encore, including songs that aren't in Gleam.</div></div>
+              <button class="obtn" id="enc-prep">Prepare Encore for DJ</button>
+            </div>
+          </div>
+          <div class="card soon">
+            <div class="card-head"><h2>Music, artwork and lyrics</h2></div>
+            <p class="lead">Copying music to Encore comes in the next update. For now, the covers and lyrics Gleam finds are saved next to your songs, so Encore shows them as soon as the songs are on your iPod.</p>
+          </div>
         </div>
       </section>
     </main>
@@ -193,6 +222,9 @@
         <button class="sbtn" id="set-add-folder">Add Folder…</button>
       </div>
 
+      <h3>Online</h3>
+      <p class="hint flush">Gleam finds song info on MusicBrainz, covers on Cover Art Archive and lyrics on LRCLIB. To recognise songs by their sound, AcoustID asks each person for their own free key (log in at acoustid.org, then copy your API key).</p>
+      <label class="field"><span>Your AcoustID key</span><input id="set-acoustid" placeholder="Paste your key" spellcheck="false" autocomplete="off"></label>
       <h3>Look</h3>
       <label class="radio"><input type="radio" name="skin" value="classic"> Classic White</label>
       <label class="radio"><input type="radio" name="skin" value="sunmetal"> SunMetal</label>
@@ -204,6 +236,32 @@
   </div>
 </div>
 
+<!-- right-click menu -->
+<div class="menu" id="ctx" hidden role="menu"></div>
+<!-- get info -->
+<div class="modal" id="info" hidden>
+  <div class="dialog info-dlg" role="dialog" aria-labelledby="info-title">
+    <div class="info-head">
+      <div class="info-art" id="info-art"></div>
+      <div><h2 id="info-title"></h2><div class="muted" id="info-sub"></div></div>
+    </div>
+    <div class="info-tabs" id="info-tabs" role="tablist"></div>
+    <div class="info-body" id="info-body"></div>
+    <div class="dlg-foot info-foot">
+      <span class="credits" id="info-credits"></span>
+      <button class="sbtn" id="info-cancel">Cancel</button>
+      <button class="sbtn primary" id="info-ok">OK</button>
+    </div>
+  </div>
+</div>
+<!-- confirm -->
+<div class="modal" id="confirm" hidden>
+  <div class="dialog small-dlg" role="alertdialog" aria-labelledby="cf-title">
+    <div class="dlg-body"><h2 id="cf-title"></h2><p id="cf-text"></p></div>
+    <div class="dlg-foot"><button class="sbtn" id="cf-no">Cancel</button><button class="sbtn primary" id="cf-yes">OK</button></div>
+  </div>
+</div>
 <script src="app.js"></script>
+<script src="features.js"></script>
 </body>
 </html>

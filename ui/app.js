@@ -11,6 +11,7 @@ const S = {
   view: "list", source: "music", tab: "library", query: "",
   status: { state: "stopped" }, lastTrack: null, queue: [],
   settings: null, viz: "bars", seeking: false,
+  sel: new Set(), anchor: null,
 };
 
 // ------------------------------------------------------------ helpers
@@ -75,7 +76,12 @@ function observeCovers(root) {
 async function loadTracks() {
   S.tracks = await invoke("get_tracks");
   S.byId = new Map(S.tracks.map((t) => [t.id, t]));
+  const sc = $("lib-scroll"), top = sc.scrollTop;
   render();
+  // stay where the reader was: draw chunks until that spot exists again
+  const el = $("lib-content");
+  for (let i = 0; i < 400 && el._more && sc.scrollHeight < top + sc.clientHeight; i++) if (!el._more()) break;
+  sc.scrollTop = top;
   renderHome();
   renderQueue();
   updateStatusBar();
@@ -112,7 +118,7 @@ function groupAlbums(list) {
 }
 
 // ------------------------------------------------------------ rendering
-const SOURCE_NAMES = { music: "All Music", recent: "Recently Added", top: "Top Rated", played: "Most Played" };
+const SOURCE_NAMES = { music: "All Music", recent: "Recently Added", top: "Top Rated", played: "Most Played", dupes: "Duplicates", review: "Needs Review" };
 
 // Big libraries: draw a chunk, then the next one when the reader scrolls
 // near the end. Drawing 20,000 rows at once freezes the window.
@@ -123,14 +129,16 @@ function renderChunked(el, items, htmlOf, perChunk, after) {
   const sentinel = document.createElement("div");
   sentinel.className = "chunk-sentinel";
   const more = () => {
-    if (i >= items.length) return;
+    if (i >= items.length) return false;
     const box = document.createElement("div");
     box.innerHTML = items.slice(i, i + perChunk).map(htmlOf).join("");
     i += perChunk;
     el.insertBefore(box, sentinel);
     after(box);
     if (i >= items.length) { obs.disconnect(); sentinel.remove(); }
+    return i < items.length;
   };
+  el._more = more;
   const obs = new IntersectionObserver((es) => { if (es.some((e) => e.isIntersecting)) more(); }, { rootMargin: "1200px" });
   el._chunkObs = obs;
   el.appendChild(sentinel);
@@ -143,6 +151,8 @@ function render() {
   const el = $("lib-content");
   $("crumb").innerHTML = `Library <b>›</b> Music <b>›</b> <strong>${esc(SOURCE_NAMES[S.source] || "All Music")}</strong>`;
   S.visible = list;
+  if (S.source === "dupes") return renderDupes(el);
+  if (S.source === "review") return renderReview(el);
 
   if (!S.tracks.length) {
     const organize = (S.settings || {}).mode !== "watch";
@@ -161,7 +171,16 @@ function render() {
     return;
   }
 
-  const afterChunk = (box) => { observeCovers(box); bindRows(box); markPlaying(); };
+  const afterChunk = (box) => {
+    observeCovers(box);
+    bindRows(box);
+    box.querySelectorAll(".group-info[data-ids]").forEach((gi) => {
+      const ids = () => gi.dataset.ids.split(",").map(Number);
+      gi.oncontextmenu = (e) => { e.preventDefault(); selectIds(ids()); showMenu(e.clientX, e.clientY, ids()); };
+      gi.onclick = () => selectIds(ids());
+    });
+    markPlaying();
+  };
   if (S.view === "grid") {
     const groups = groupAlbums(list);
     renderChunked(el, groups.map((g, i) => [g, i]), ([g, i]) => `
@@ -169,7 +188,9 @@ function render() {
         <div class="tt">${esc(g.album)}</div><div class="ta">${esc(g.artist)}</div></div>`, 60, (box) => {
       box.className = "album-grid";
       box.querySelectorAll(".tile").forEach((tile) => {
-        tile.ondblclick = () => playIds(groups[+tile.dataset.g].tracks.map((t) => t.id), 0);
+        const ids = () => groups[+tile.dataset.g].tracks.map((t) => t.id);
+        tile.ondblclick = () => playIds(ids(), 0);
+        tile.oncontextmenu = (e) => { e.preventDefault(); S.sel = new Set(ids()); showMenu(e.clientX, e.clientY, ids()); };
       });
       observeCovers(box);
     });
@@ -188,7 +209,7 @@ function render() {
       const info = b.first
         ? `${coverPh(b.tracks[0].id)}<div><b>${esc(b.g.album)}</b><br>${esc(b.g.artist)}<br><span class="muted">${esc(b.g.genre)}${b.g.year ? "<br>" + b.g.year : ""}</span></div>`
         : "";
-      return `<div class="group">${head}<div class="group-b"><div class="group-info">${info}</div>${trackTable(b.tracks, false)}</div></div>`;
+      return `<div class="group">${head}<div class="group-b"><div class="group-info" data-ids="${b.g.tracks.map((t) => t.id).join(",")}">${info}</div>${trackTable(b.tracks, false)}</div></div>`;
     }, 30, afterChunk);
   } else {
     const slices = [];
@@ -198,20 +219,49 @@ function render() {
 }
 
 function trackTable(tracks, flat, offset = 0) {
+  const dj = `<th class="c-bpm">BPM</th><th class="c-key">Key</th>`;
   const head = flat
-    ? `<tr><th class="c-n">#</th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`
-    : `<tr><th class="c-n">#</th><th>Title</th><th class="c-len">Length</th><th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`;
+    ? `<tr><th class="c-n">#</th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th>${dj}<th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`
+    : `<tr><th class="c-n">#</th><th>Title</th><th class="c-len">Length</th>${dj}<th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`;
+  const djc = (t) => `<td class="c-bpm">${t.bpm ? Math.round(t.bpm) : ""}</td><td class="c-key">${esc(t.key)}</td>`;
+  const sel = (t) => (S.sel.has(t.id) ? ` class="sel"` : "");
   const rows = tracks.map((t, i) => flat
-    ? `<tr data-id="${t.id}"><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
-    : `<tr data-id="${t.id}"><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td><td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
+    ? `<tr data-id="${t.id}"${sel(t)}><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
+    : `<tr data-id="${t.id}"${sel(t)}><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
   return `<table class="t"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+}
+
+function selectIds(ids) {
+  S.sel = new Set(ids);
+  S.anchor = ids[0] ?? null;
+  paintSelection();
+}
+function paintSelection() {
+  document.querySelectorAll("#lib-content tr[data-id]").forEach((r) => r.classList.toggle("sel", S.sel.has(+r.dataset.id)));
+}
+function clickRow(e, id) {
+  const order = S.visible.map((t) => t.id);
+  if (e.shiftKey && S.anchor != null) {
+    const a = order.indexOf(S.anchor), b = order.indexOf(id);
+    if (a >= 0 && b >= 0) S.sel = new Set(order.slice(Math.min(a, b), Math.max(a, b) + 1));
+  } else if (e.metaKey || e.ctrlKey) {
+    S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id);
+    S.anchor = id;
+  } else {
+    S.sel = new Set([id]);
+    S.anchor = id;
+  }
+  paintSelection();
 }
 
 function bindRows(root) {
   root.querySelectorAll("tr[data-id]").forEach((tr) => {
-    tr.onclick = () => {
-      root.querySelectorAll("tr.sel").forEach((r) => r.classList.remove("sel"));
-      tr.classList.add("sel");
+    tr.onclick = (e) => clickRow(e, +tr.dataset.id);
+    tr.oncontextmenu = (e) => {
+      e.preventDefault();
+      const id = +tr.dataset.id;
+      if (!S.sel.has(id)) { S.sel = new Set([id]); S.anchor = id; paintSelection(); }
+      showMenu(e.clientX, e.clientY, [...S.sel]);
     };
     tr.ondblclick = () => {
       const ids = S.visible.map((t) => t.id);
@@ -471,7 +521,7 @@ function showTab(tab) {
 }
 
 function showSource(src) {
-  if (src === "home" || src === "sync") return showTab(src);
+  if (src === "home" || src === "sync") { showTab(src); if (src === "sync") renderSync(); return; }
   S.source = src;
   showTab("library");
   render();
@@ -505,6 +555,7 @@ function fillSettings() {
   $("org-row").style.opacity = draft.mode === "organize" ? 1 : 0.45;
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.checked = r.value === draft.skin));
   $("set-org-folder").textContent = draft.organize_folder;
+  $("set-acoustid").value = draft.acoustid_user_key || "";
 }
 function applySkin(skin) {
   document.documentElement.dataset.skin = skin === "sunmetal" ? "sunmetal" : "classic";
@@ -529,7 +580,7 @@ function wire() {
     clearTimeout(qt);
     qt = setTimeout(() => { S.query = e.target.value; if (S.tab !== "library") showTab("library"); render(); }, 180);
   };
-  document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
+  document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => { showTab(b.dataset.tab); if (b.dataset.tab === "sync") renderSync(); }));
   document.querySelectorAll(".src").forEach((b) => (b.onclick = () => showSource(b.dataset.src)));
   document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => showSource(b.dataset.goto)));
   document.querySelectorAll(".viz-pick button").forEach((b) => (b.onclick = () => setViz(b.dataset.viz)));
@@ -569,13 +620,18 @@ function wire() {
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.onchange = () => { draft.skin = r.value; applySkin(r.value); }));
   $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); };
   $("set-save").onclick = async () => {
+    draft.acoustid_user_key = $("set-acoustid").value.trim();
     await invoke("save_settings", { settings: draft });
     S.settings = draft;
     $("settings").hidden = true;
   };
 
   document.addEventListener("keydown", (e) => {
-    if (e.target.tagName === "INPUT") return;
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (e.key === "Escape") { hideMenu(); }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i" && S.sel.size) { e.preventDefault(); openInfo([...S.sel]); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && S.tab === "library") { e.preventDefault(); selectIds(S.visible.map((t) => t.id)); return; }
+    if (!$("info").hidden || !$("settings").hidden) return;
     if (e.code === "Space") { e.preventDefault(); invoke("transport", { action: "toggle" }); }
     else if (e.code === "ArrowRight" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "next" });
     else if (e.code === "ArrowLeft" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "prev" });
@@ -607,11 +663,11 @@ async function main() {
     $("status-mid").textContent = `Looking for music… ${e.payload.toLocaleString()} files checked`;
   });
   listen("library-changed", (e) => {
-    const r = e.payload;
+    const r = e.payload || {};
     const parts = [];
     if (r.added) parts.push(`${r.added} added`);
     if (r.removed) parts.push(`${r.removed} removed`);
-    $("status-left").textContent = parts.length ? parts.join(", ") : "";
+    if (parts.length) $("status-left").textContent = parts.join(", ");
     loadTracks();
   });
   listen("track-changed", () => setTimeout(renderQueue, 50));
@@ -630,9 +686,11 @@ async function main() {
     if (paths.length) invoke("add_music", { paths });
   });
 
+  wireFeatures();
   await loadTracks();
   setInterval(pollStatus, 250);
   requestAnimationFrame(vizLoop);
 }
 
-main();
+// after features.js has loaded too
+window.addEventListener("DOMContentLoaded", main);

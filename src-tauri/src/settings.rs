@@ -22,6 +22,9 @@ pub struct Settings {
     /// "bars", "wave" or "sunrays".
     pub visualizer: String,
     pub volume: f32,
+    /// The person's own AcoustID key (free at acoustid.org), which AcoustID
+    /// requires next to Gleam's from 2027.
+    pub acoustid_user_key: String,
 }
 
 pub const VERSION: u32 = 2;
@@ -49,6 +52,7 @@ impl Default for Settings {
             folders: vec![media.clone()],
             mode: "organize".into(),
             organize_folder: media,
+            acoustid_user_key: String::new(),
             skin: "classic".into(),
             visualizer: "bars".into(),
             volume: 0.8,
