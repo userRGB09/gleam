@@ -1,0 +1,34 @@
+[
+  {
+    "id": "starfield-drive",
+    "name": "Starfield Drive",
+    "author": "Seventh",
+    "version": "1.0",
+    "description": "Fly through the stars. Louder music goes faster; every beat flashes.",
+    "url": "starfield-drive.gleamviz"
+  },
+  {
+    "id": "plasma-tunnel",
+    "name": "Plasma Tunnel",
+    "author": "Seventh",
+    "version": "1.0",
+    "description": "A glowing tunnel drawn on the graphics card. The bass bends it, the highs make it shimmer.",
+    "url": "plasma-tunnel.gleamviz"
+  },
+  {
+    "id": "halo-spectrum",
+    "name": "Halo Spectrum",
+    "author": "Seventh",
+    "version": "1.0",
+    "description": "The spectrum wrapped into a glowing ring that throws sparks on every beat.",
+    "url": "halo-spectrum.gleamviz"
+  },
+  {
+    "id": "neon-scope",
+    "name": "Neon Scope",
+    "author": "Seventh",
+    "version": "1.0",
+    "description": "An old-school oscilloscope with glowing trails, like a lab instrument from 1980.",
+    "url": "neon-scope.gleamviz"
+  }
+]

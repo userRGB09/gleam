@@ -508,7 +508,7 @@ function wireFeatures() {
     $("dj-count").textContent = p.finished ? `Analyzed ${plural(p.done, "song")}` : `Analyzing ${p.done.toLocaleString()} of ${p.total.toLocaleString()}…`;
     $("dj-current").textContent = p.current || "";
     $("dj-analyze").textContent = S.djRunning ? "Stop" : "Analyze Library";
-    setStatus(p.finished ? `Analyzed ${plural(p.done, "song")} for Encore DJ` : `Analyzing for Encore DJ… ${p.done.toLocaleString()} of ${p.total.toLocaleString()}`);
+    if (p.total) setStatus(p.finished ? `Analyzed ${plural(p.done, "song")} for Encore DJ` : `Analyzing for Encore DJ… ${p.done.toLocaleString()} of ${p.total.toLocaleString()}`);
     if (p.finished) setTimeout(renderSync, 400);
   });
   listen("encore-progress", (e) => {

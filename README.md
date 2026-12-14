@@ -19,6 +19,25 @@ Stage 1 (this build):
 - **Duplicates**: finds songs that are in the library more than once (same recording, same audio, or identical files) and keeps the best copy. The extras go to the Trash, never straight to deletion.
 - **Encore DJ prep** (Sync tab): works out each song's tempo, beat grid, key (Camelot), energy and mix points, then writes `/.rockbox/encore/analysis.txt` to a connected Encore. It uses the same format and cache as Gleam Prep.
 
+- **Now Playing:**
+  - Synced lyrics: from the song's `.lrc` file, or found on LRCLIB while it plays. Tap a line to jump to it.
+  - Full Screen: visualizer, big karaoke lyrics, and controls that hide while you watch.
+- **Add-on visualizers:** download them from the gallery (`visualizers/` in this repo), or add your own `.gleamviz` or `.js` file. They run in a sandbox. See `visualizers/README.md`.
+- **Sing:** turn the singer down, change the key, slow it down or speed it up.
+  - The singer is removed by an AI model (MDX-Net Kim Vocal 2, from the Ultimate Vocal Remover project), run by ONNX Runtime.
+  - On Apple silicon it runs through Core ML (Neural Engine and GPU); elsewhere it runs on the CPU.
+  - The model is a one-time download of about 80 MB, and separated vocals are cached.
+  - Until the AI is ready, or on computers that can't run it (Intel Macs), a mid/side filter takes over.
+  - Key and speed changes use Signalsmith Stretch.
+- **Encore DJ on the computer:**
+  - Picks songs from your plays, ratings and skips, in themed runs: On Repeat, Throwbacks, Rediscover, Fresh Finds, genre runs.
+  - Mixes beatmatched and in key, with a bass swap.
+  - Talks between songs in your computer's own voice.
+  - **Switch It Up** changes the vibe right away.
+  - Takes requests: "something chill", "90s", "more like this", an artist or a genre.
+  - Everything runs on your computer.
+- **Crossfade** between songs (Settings), up to 12 seconds.
+
 Coming next:
 
 1. Copying music, covers and lyrics to Encore (Sync).

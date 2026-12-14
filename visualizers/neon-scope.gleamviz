@@ -1,0 +1,9 @@
+{
+ "format": "gleamviz/1",
+ "id": "neon-scope",
+ "name": "Neon Scope",
+ "author": "Seventh",
+ "version": "1.0",
+ "description": "An old-school oscilloscope with glowing trails, like a lab instrument from 1980.",
+ "code": "// @name Neon Scope\n// @author Seventh\n// @version 1.0\n// @description An old-school oscilloscope with glowing trails, like a lab instrument from 1980.\ngleam.visualizer({\n  setup({ canvas }) {\n    this.ctx = canvas.getContext(\"2d\");\n  },\n  draw(f) {\n    const ctx = this.ctx, d = f.dpr, w = f.width * d, h = f.height * d;\n    ctx.fillStyle = \"rgba(4,10,6,0.22)\";\n    ctx.fillRect(0, 0, w, h);\n    // grid\n    ctx.strokeStyle = \"rgba(120,255,170,0.07)\";\n    ctx.lineWidth = 1;\n    for (let x = 0; x < w; x += w / 10) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }\n    for (let y = 0; y < h; y += h / 8) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }\n    // trace\n    const wave = f.wave, n = wave.length;\n    ctx.lineWidth = 2.2 * d;\n    ctx.strokeStyle = \"#7dffb0\";\n    ctx.shadowColor = \"#3dff8a\";\n    ctx.shadowBlur = 14 * d;\n    ctx.beginPath();\n    for (let i = 0; i < n; i++) {\n      const x = (i / (n - 1)) * w, y = h / 2 + wave[i] * h * 0.42;\n      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);\n    }\n    ctx.stroke();\n    ctx.shadowBlur = 0;\n    if (f.track) {\n      ctx.fillStyle = \"rgba(125,255,176,0.6)\";\n      ctx.font = `${12 * d}px ui-monospace, Menlo, monospace`;\n      ctx.fillText(`${f.track.title.toUpperCase()}  ${f.bpm ? Math.round(f.bpm) + \" BPM\" : \"\"}  ${f.key || \"\"}`, 16 * d, h - 16 * d);\n    }\n  },\n});\n"
+}

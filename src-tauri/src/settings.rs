@@ -25,6 +25,16 @@ pub struct Settings {
     /// The person's own AcoustID key (free at acoustid.org), which AcoustID
     /// requires next to Gleam's from 2027.
     pub acoustid_user_key: String,
+    /// lyrics found while playing are saved as .lrc next to the song
+    pub save_lyrics: bool,
+    /// seconds of crossfade between songs outside DJ (0 = gapless)
+    pub crossfade: f32,
+    /// the visualizer last used: "bars", "wave", "sunrays" or "plugin:<id>"
+    pub show_lyrics: bool,
+    /// Encore DJ: the computer voice it speaks with ("" = system default)
+    pub dj_voice: String,
+    /// how much the DJ talks: "often", "sometimes" or "never"
+    pub dj_talk: String,
 }
 
 pub const VERSION: u32 = 2;
@@ -53,6 +63,11 @@ impl Default for Settings {
             mode: "organize".into(),
             organize_folder: media,
             acoustid_user_key: String::new(),
+            save_lyrics: true,
+            crossfade: 0.0,
+            show_lyrics: true,
+            dj_voice: String::new(),
+            dj_talk: "sometimes".into(),
             skin: "classic".into(),
             visualizer: "bars".into(),
             volume: 0.8,

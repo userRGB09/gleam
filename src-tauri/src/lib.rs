@@ -6,10 +6,14 @@ pub mod dupes;
 mod encore;
 pub mod getinfo;
 pub mod library;
+pub mod lyrics;
+mod vizplug;
 mod decode;
 pub mod dj;
 pub mod online;
-mod player;
+pub mod sing;
+pub mod djsession;
+pub mod player;
 mod settings;
 mod viz;
 
@@ -36,6 +40,9 @@ pub struct AppState {
     /// album editions looked up, by release
     releases: Arc<Mutex<HashMap<String, online::ReleaseInfo>>>,
     jobs: Arc<Jobs>,
+    sing: Arc<sing::Worker>,
+    sing_settings: Mutex<player::SingSettings>,
+    dj: Arc<djsession::Dj>,
 }
 
 #[derive(Default)]
@@ -111,6 +118,8 @@ fn get_settings(st: State<AppState>) -> Settings {
 fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> R<()> {
     let folders_changed = st.settings.lock().folders != settings.folders;
     settings.save().map_err(err)?;
+    st.dj.set_voice(&settings.dj_voice, &settings.dj_talk);
+    st.player.send(Cmd::Crossfade(settings.crossfade));
     *st.settings.lock() = settings;
     if folders_changed {
         restart_watcher(&app);
@@ -198,7 +207,7 @@ async fn play(st: State<'_, AppState>, ids: Vec<i64>, start: usize) -> R<()> {
     let items: Vec<QueueItem> = ids
         .iter()
         .filter_map(|id| db::get_track(&db, *id))
-        .map(|t| QueueItem { id: t.id, path: t.path, duration: t.duration })
+        .map(|t| QueueItem { id: t.id, path: t.path, duration: t.duration, mix: None })
         .collect();
     drop(db);
     if items.is_empty() {
@@ -211,6 +220,18 @@ async fn play(st: State<'_, AppState>, ids: Vec<i64>, start: usize) -> R<()> {
 
 #[tauri::command]
 fn transport(st: State<AppState>, action: String) {
+    if action == "next" {
+        // skipped early: the DJ will play it less
+        let (id, pos, dur) = {
+            let s = st.player.status.lock();
+            (s.track_id, s.position, s.duration)
+        };
+        if let Some(id) = id {
+            if dur > 0.0 && pos < dur * 0.3 {
+                let _ = db::count_skip(&st.db.lock(), id);
+            }
+        }
+    }
     st.player.send(match action.as_str() {
         "toggle" => Cmd::Toggle,
         "play" => Cmd::Play,
@@ -563,6 +584,163 @@ fn reveal(st: State<AppState>, id: i64) -> R<()> {
     r.map(|_| ()).map_err(err)
 }
 
+// ------------------------------------------------------------- Sing
+
+/// Asks for separated vocals for a song and the one after it.
+fn request_sing(st: &AppState, id: i64) {
+    let next = {
+        let q = st.player.queue.lock();
+        let i = q.iter().position(|x| x.id == id);
+        i.and_then(|i| q.get(i + 1).cloned())
+    };
+    if let Some(t) = db::get_track(&st.db.lock(), id) {
+        st.sing.request(t.id, t.path);
+    }
+    if let Some(n) = next {
+        st.sing.request(n.id, n.path);
+    }
+}
+
+#[tauri::command]
+fn set_sing(st: State<AppState>, sing: player::SingSettings) {
+    let s = player::SingSettings {
+        vocals: sing.vocals.clamp(0.0, 1.0),
+        key: sing.key.clamp(-6.0, 6.0).round(),
+        speed: sing.speed.clamp(0.5, 1.5),
+    };
+    *st.sing_settings.lock() = s;
+    st.player.send(Cmd::Sing(s));
+    if s.vocals < 0.999 {
+        if let Some(id) = st.player.status.lock().track_id {
+            request_sing(&st, id);
+        }
+    }
+}
+
+#[tauri::command]
+fn sing_info() -> sing::SingInfo {
+    sing::info()
+}
+
+/// Downloads the AI vocal model (once), with "sing-install" progress events.
+#[tauri::command]
+fn sing_install(app: AppHandle, st: State<AppState>) {
+    let net = st.net.clone();
+    std::thread::spawn(move || {
+        let a2 = app.clone();
+        let res = sing::install(&net, &move |done, total| {
+            let _ = a2.emit("sing-install", serde_json::json!({ "done": done, "total": total }));
+        });
+        let _ = app.emit("sing-install", match res {
+            Ok(()) => serde_json::json!({ "finished": true }),
+            Err(e) => serde_json::json!({ "finished": true, "error": e }),
+        });
+        let st = app.state::<AppState>();
+        if st.sing_settings.lock().vocals < 0.999 {
+            if let Some(id) = st.player.status.lock().track_id {
+                request_sing(&st, id);
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn set_crossfade(st: State<AppState>, secs: f32) {
+    st.player.send(Cmd::Crossfade(secs));
+}
+
+// ---------------------------------------------------------- Encore DJ
+
+#[tauri::command]
+async fn dj_start(app: AppHandle, st: State<'_, AppState>) -> R<djsession::DjState> {
+    let (dj, db, player) = (st.dj.clone(), st.db.clone(), st.player.clone());
+    tauri::async_runtime::spawn_blocking(move || dj.start(&db, &player)).await.map_err(err)??;
+    let s = st.dj.state.lock().clone();
+    let _ = app.emit("dj-state", s.clone());
+    Ok(s)
+}
+
+#[tauri::command]
+fn dj_end(app: AppHandle, st: State<AppState>) {
+    st.dj.stop();
+    let _ = app.emit("dj-state", st.dj.state.lock().clone());
+}
+
+/// "Switch it up", or a request when `text` is given.
+#[tauri::command]
+async fn dj_switch(app: AppHandle, st: State<'_, AppState>, text: Option<String>) -> R<String> {
+    let (dj, db, player) = (st.dj.clone(), st.db.clone(), st.player.clone());
+    let current = st.player.status.lock().track_id;
+    let line = tauri::async_runtime::spawn_blocking(move || {
+        let req = text.filter(|t| !t.trim().is_empty()).map(|t| {
+            let tracks = db::all_tracks(&db.lock()).unwrap_or_default();
+            djsession::parse_request(&t, &tracks, current)
+        });
+        dj.switch(&db, &player, current, req)
+    })
+    .await
+    .map_err(err)??;
+    let _ = app.emit("dj-state", st.dj.state.lock().clone());
+    Ok(line)
+}
+
+#[tauri::command]
+fn dj_state(st: State<AppState>) -> djsession::DjState {
+    st.dj.state.lock().clone()
+}
+
+#[tauri::command]
+async fn dj_voices() -> R<Vec<String>> {
+    tauri::async_runtime::spawn_blocking(djsession::voices).await.map_err(err)
+}
+
+// ------------------------------------------------------------- lyrics
+
+/// Lyrics for a song: its .lrc, its tag, or LRCLIB (saved as .lrc).
+#[tauri::command]
+async fn lyrics_for(st: State<'_, AppState>, id: i64, fetch: bool) -> R<lyrics::Lyrics> {
+    let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
+    let net = st.net.clone();
+    let save = st.settings.lock().save_lyrics;
+    tauri::async_runtime::spawn_blocking(move || lyrics::for_track(&net, &t, fetch, save)).await.map_err(err)
+}
+
+// --------------------------------------------------------- visualizers
+
+#[tauri::command]
+fn viz_plugins() -> Vec<vizplug::VizPlugin> {
+    vizplug::installed()
+}
+
+#[tauri::command]
+fn viz_plugin_code(id: String) -> R<String> {
+    vizplug::code(&id).ok_or_else(|| "visualizer not found".into())
+}
+
+#[tauri::command]
+async fn viz_gallery(st: State<'_, AppState>) -> R<Vec<vizplug::GalleryItem>> {
+    let net = st.net.clone();
+    tauri::async_runtime::spawn_blocking(move || vizplug::gallery(&net)).await.map_err(err)?
+}
+
+#[tauri::command]
+async fn viz_install_url(st: State<'_, AppState>, url: String) -> R<vizplug::VizPlugin> {
+    let net = st.net.clone();
+    tauri::async_runtime::spawn_blocking(move || vizplug::download(&net, &url)).await.map_err(err)?
+}
+
+#[tauri::command]
+fn viz_install_file(path: String) -> R<vizplug::VizPlugin> {
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    vizplug::install(&vizplug::parse(&text, &name)?)
+}
+
+#[tauri::command]
+fn viz_remove(id: String) {
+    vizplug::remove(&id);
+}
+
 #[tauri::command]
 fn status(st: State<AppState>) -> player::Status {
     st.player.status.lock().clone()
@@ -591,17 +769,25 @@ pub fn run() {
             let db = Arc::new(Mutex::new(db::open()?));
             let handle = app.handle().clone();
             let db2 = db.clone();
+            let (etx, erx) = std::sync::mpsc::channel::<i64>();
+            let etx = Mutex::new(etx);
             let player = Player::start(
                 settings.volume,
                 Arc::new(move |ev| match ev {
                     player::Event::TrackStarted(id) => {
                         let _ = handle.emit("track-changed", id);
+                        let _ = etx.lock().send(id);
                     }
                     player::Event::TrackFinished(id) => {
                         let _ = db::count_play(&db2.lock(), id);
                     }
+                    player::Event::Tick(..) => {}
                 }),
             );
+            let player_for_sing = player.clone();
+            let dj = djsession::Dj::new();
+            dj.set_voice(&settings.dj_voice, &settings.dj_talk);
+            player.send(Cmd::Crossfade(settings.crossfade));
             app.manage(AppState {
                 db,
                 settings: Mutex::new(settings),
@@ -613,7 +799,34 @@ pub fn run() {
                 covers: Arc::new(Mutex::new(HashMap::new())),
                 releases: Arc::new(Mutex::new(HashMap::new())),
                 jobs: Arc::new(Jobs::default()),
+                sing: {
+                    let p2 = player_for_sing.clone();
+                    let h2 = app.handle().clone();
+                    Arc::new(sing::Worker::start(
+                        Arc::new(move |id, v| p2.send(Cmd::Vocals(id, v))),
+                        Arc::new(move |js| {
+                            let _ = h2.emit("sing-progress", js);
+                        }),
+                    ))
+                },
+                sing_settings: Mutex::new(player::SingSettings::default()),
+                dj: dj.clone(),
             });
+            // what happens when a new song starts: Sing gets its vocals ready,
+            // and the DJ plans the next song and speaks
+            let h3 = app.handle().clone();
+            std::thread::Builder::new().name("gleam-events".into()).spawn(move || {
+                while let Ok(id) = erx.recv() {
+                    let st = h3.state::<AppState>();
+                    if st.sing_settings.lock().vocals < 0.999 {
+                        request_sing(&st, id);
+                    }
+                    if st.dj.active() {
+                        st.dj.on_track_started(&st.db, &st.player, id);
+                        let _ = h3.emit("dj-state", st.dj.state.lock().clone());
+                    }
+                }
+            })?;
             let h = app.handle().clone();
             restart_watcher(&h);
             start_scan(&h);
@@ -625,7 +838,10 @@ pub fn run() {
             play, transport, seek, set_volume, status, queue, viz,
             track_info, save_track_info, lookup_songs, apply_lookup, fix_missing_start,
             fix_missing_stop, fix_review, online_status, find_duplicates, trash_tracks,
-            dj_analyze, dj_stop, encore_devices, encore_prepare, encore_stop, reveal
+            dj_analyze, dj_stop, encore_devices, encore_prepare, encore_stop, reveal,
+            lyrics_for, viz_plugins, viz_plugin_code, viz_gallery, viz_install_url, viz_install_file,
+            viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
+            dj_state, dj_voices
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gleam");

@@ -105,6 +105,7 @@
             <div class="box">
               <div class="box-h">QUICK LINKS</div>
               <button class="ql" id="ql-add">Add Music…</button>
+              <button class="ql" id="ql-dj">Start Encore DJ</button>
               <button class="ql" id="ql-shuffle">Shuffle Songs</button>
               <button class="ql" id="ql-settings">Library Settings</button>
             </div>
@@ -136,27 +137,56 @@
         <div class="np">
           <div class="np-main">
             <div class="np-art">
-              <img id="np-art" alt="">
+              <img id="np-art" alt="" hidden>
               <div class="art-empty big" id="np-art-empty">♪</div>
               <div class="np-reflect" id="np-reflect"></div>
             </div>
             <div class="np-info">
-              <div class="kicker">NOW PLAYING</div>
+              <div class="kicker" id="np-kicker">NOW PLAYING</div>
               <h1 id="np-title">Nothing playing</h1>
               <div class="np-artist" id="np-artist"></div>
               <div class="np-meta" id="np-meta"></div>
               <div class="stars" id="np-stars" role="group" aria-label="Rating"></div>
-              <div class="viz-pick" role="group" aria-label="Visualizer">
-                <button data-viz="bars">Bars</button>
-                <button data-viz="wave">Wave</button>
-                <button data-viz="sunrays">Sunrays</button>
+              <div class="np-tools">
+                <button class="pill-btn" id="np-lyrics-btn" aria-pressed="true">Lyrics</button>
+                <button class="pill-btn" id="np-sing-btn" aria-pressed="false">Sing</button>
+                <button class="pill-btn" id="np-full-btn">Full Screen</button>
+                <button class="pill-btn dj-btn" id="np-dj-btn" aria-pressed="false">DJ</button>
+              </div>
+              <div class="dj-card" id="dj-card" hidden>
+                <div class="dj-head"><span class="dj-badge">ENCORE DJ</span><b id="dj-seg"></b></div>
+                <p class="dj-say" id="dj-say"></p>
+                <div class="dj-next muted small" id="dj-next"></div>
+                <div class="dj-actions">
+                  <button class="obtn" id="dj-switch">Switch It Up</button>
+                  <button class="sbtn" id="dj-stop">Stop DJ</button>
+                </div>
+                <form class="dj-ask" id="dj-ask"><input id="dj-ask-text" placeholder="Ask the DJ: something chill, 90s, more like this…" autocomplete="off"><button class="sbtn" type="submit">Ask</button></form>
+              </div>
+              <div class="sing-panel" id="sing-panel" hidden>
+                <div class="sing-row"><span>Vocals</span><input type="range" id="sing-vocals" min="0" max="100" value="100" aria-label="Vocals"><b id="sing-vocals-v">100%</b></div>
+                <div class="sing-row"><span>Key</span><div class="stepper"><button id="sing-key-dn" aria-label="Key down">−</button><b id="sing-key-v">0</b><button id="sing-key-up" aria-label="Key up">+</button></div></div>
+                <div class="sing-row"><span>Speed</span><input type="range" id="sing-speed" min="50" max="150" value="100" step="5" aria-label="Speed"><b id="sing-speed-v">100%</b></div>
+                <div class="sing-foot"><span class="muted small" id="sing-status"></span><button class="sbtn" id="sing-reset">Reset</button></div>
+                <div class="sing-ai" id="sing-ai" hidden>
+                  <p class="small">Gleam can remove the singer much more cleanly with an AI model that runs on this computer. It's a one-time download of about 80 MB.</p>
+                  <button class="sbtn primary" id="sing-get">Download AI Vocals</button>
+                  <div class="meter" id="sing-get-bar" hidden><i></i></div>
+                </div>
               </div>
             </div>
+            <aside class="np-lyrics" id="np-lyrics" aria-label="Lyrics">
+              <div class="lyr-scroll" id="lyr-scroll"><div class="lyr-lines" id="lyr-lines"></div></div>
+              <div class="lyr-foot muted small" id="lyr-foot"></div>
+            </aside>
           </div>
-          <canvas id="viz" class="viz"></canvas>
+          <div class="viz-bar">
+            <div class="viz-pick" id="viz-pick" role="group" aria-label="Visualizer"></div>
+            <button class="sbtn" id="viz-more">More Visualizers…</button>
+          </div>
+          <div class="viz-wrap" id="viz-wrap"><canvas id="viz" class="viz"></canvas></div>
         </div>
       </section>
-
       <!-- SYNC -->
       <section class="view" id="v-sync" hidden>
         <div class="sync-wrap">
@@ -225,6 +255,12 @@
       <h3>Online</h3>
       <p class="hint flush">Gleam finds song info on MusicBrainz, covers on Cover Art Archive and lyrics on LRCLIB. To recognise songs by their sound, AcoustID asks each person for their own free key (log in at acoustid.org, then copy your API key).</p>
       <label class="field"><span>Your AcoustID key</span><input id="set-acoustid" placeholder="Paste your key" spellcheck="false" autocomplete="off"></label>
+      <h3>Playback</h3>
+      <label class="field"><span>Crossfade between songs: <b id="set-xf-v">Off</b></span><input type="range" id="set-xf" min="0" max="12" step="1" value="0"></label>
+      <label class="radio"><input type="checkbox" id="set-savelyr"> Save lyrics found while playing (as .lrc files next to the songs, for Sing on Encore)</label>
+      <h3>Encore DJ</h3>
+      <label class="field"><span>DJ voice</span><select id="set-djvoice"><option value="">System voice</option></select></label>
+      <label class="field"><span>How much the DJ talks</span><select id="set-djtalk"><option value="often">Often</option><option value="sometimes">Sometimes</option><option value="never">Never (just mix)</option></select></label>
       <h3>Look</h3>
       <label class="radio"><input type="radio" name="skin" value="classic"> Classic White</label>
       <label class="radio"><input type="radio" name="skin" value="sunmetal"> SunMetal</label>
@@ -236,6 +272,33 @@
   </div>
 </div>
 
+<!-- full screen -->
+<div class="fs" id="fs" hidden>
+  <div class="fs-stage" id="fs-stage"><canvas id="fs-canvas"></canvas></div>
+  <div class="fs-lyrics" id="fs-lyrics"><div class="fs-line now" id="fs-now"></div><div class="fs-line next" id="fs-next"></div></div>
+  <div class="fs-info" id="fs-info"><img id="fs-art" alt=""><div><b id="fs-title"></b><span id="fs-artist"></span><i id="fs-dj"></i></div></div>
+  <div class="fs-controls" id="fs-controls">
+    <button id="fs-prev" aria-label="Previous">⏮</button>
+    <button id="fs-play" aria-label="Play or pause">⏯</button>
+    <button id="fs-next" aria-label="Next">⏭</button>
+    <span class="fs-sep"></span>
+    <button id="fs-viz" aria-label="Next visualizer">Visualizer</button>
+    <button id="fs-lyr" aria-label="Lyrics on or off">Lyrics</button>
+    <button id="fs-exit" aria-label="Leave full screen">Exit Full Screen</button>
+  </div>
+</div>
+<!-- visualizer gallery -->
+<div class="modal" id="gallery" hidden>
+  <div class="dialog gallery-dlg" role="dialog" aria-labelledby="gal-title">
+    <div class="dlg-head"><h2 id="gal-title">Visualizers</h2></div>
+    <div class="dlg-body" id="gal-body"></div>
+    <div class="dlg-foot">
+      <span class="credits muted small" style="margin-right:auto">Add-on visualizers run in a sandbox: they can draw, but can't touch your files or the internet.</span>
+      <button class="sbtn" id="gal-file">Add from File…</button>
+      <button class="sbtn primary" id="gal-close">Done</button>
+    </div>
+  </div>
+</div>
 <!-- right-click menu -->
 <div class="menu" id="ctx" hidden role="menu"></div>
 <!-- get info -->
@@ -263,5 +326,6 @@
 </div>
 <script src="app.js"></script>
 <script src="features.js"></script>
+<script src="nowplaying.js"></script>
 </body>
 </html>

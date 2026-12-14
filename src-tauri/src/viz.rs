@@ -17,7 +17,7 @@ const N: usize = 2048;
 
 pub fn frame(samples: &[f32], sample_rate: u32, nbands: usize) -> VizFrame {
     if samples.len() < N {
-        return VizFrame { bands: vec![0.0; nbands], wave: vec![0.0; 256], level: 0.0 };
+        return VizFrame { bands: vec![0.0; nbands], wave: vec![0.0; 512], level: 0.0 };
     }
     let tail = &samples[samples.len() - N..];
     let mut buf: Vec<Complex<f32>> = tail
@@ -47,8 +47,8 @@ pub fn frame(samples: &[f32], sample_rate: u32, nbands: usize) -> VizFrame {
         bands.push(((db + 70.0) / 70.0).clamp(0.0, 1.0));
     }
 
-    let step = tail.len() / 256;
-    let wave: Vec<f32> = (0..256).map(|i| tail[i * step]).collect();
+    let step = tail.len() / 512;
+    let wave: Vec<f32> = (0..512).map(|i| tail[i * step]).collect();
     let rms = (tail.iter().map(|s| s * s).sum::<f32>() / N as f32).sqrt();
     VizFrame { bands, wave, level: (rms * 3.0).min(1.0) }
 }

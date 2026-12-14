@@ -31,6 +31,9 @@ pub struct Track {
     /// What the file itself lacks (MISSING_* bits). Gleam fills gaps in the
     /// list from folder names, so this keeps track of what is really there.
     pub missing: i64,
+    /// last time it finished playing (unix seconds), and times skipped early
+    pub last_played: i64,
+    pub skips: i64,
 }
 
 pub const MISSING_ALBUM: i64 = 1;
@@ -105,6 +108,8 @@ pub fn open() -> anyhow::Result<Connection> {
         ("mb_recording", "TEXT NOT NULL DEFAULT ''"),
         ("mb_release", "TEXT NOT NULL DEFAULT ''"),
         ("missing", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_played", "INTEGER NOT NULL DEFAULT 0"),
+        ("skips", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         if !have.iter().any(|c| c == col) {
             db.execute_batch(&format!("ALTER TABLE tracks ADD COLUMN {col} {ty}"))?;
@@ -142,13 +147,15 @@ fn row_to_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
         mb_recording: r.get(19)?,
         mb_release: r.get(20)?,
         missing: r.get(21)?,
+        last_played: r.get(22)?,
+        skips: r.get(23)?,
     })
 }
 
 const COLS: &str = "tracks.id, tracks.path, title, artist, album, album_artist, genre, year, track, disc, \
                     duration, rating, plays, added, \
                     COALESCE(analysis.bpm10, 0) / 10.0, COALESCE(analysis.key, ''), \
-                    format, bitrate, size, mb_recording, mb_release, missing";
+                    format, bitrate, size, mb_recording, mb_release, missing, last_played, skips";
 const FROM: &str = "tracks LEFT JOIN analysis ON analysis.path = tracks.path";
 
 pub fn all_tracks(db: &Connection) -> anyhow::Result<Vec<Track>> {
@@ -280,6 +287,13 @@ pub fn set_rating(db: &Connection, id: i64, stars: i64) -> anyhow::Result<()> {
 }
 
 pub fn count_play(db: &Connection, id: i64) -> anyhow::Result<()> {
-    db.execute("UPDATE tracks SET plays = plays + 1 WHERE id = ?1", [id])?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    db.execute("UPDATE tracks SET plays = plays + 1, last_played = ?2 WHERE id = ?1", params![id, now])?;
+    Ok(())
+}
+
+/// Skipped in the first part of the song: the DJ plays it less.
+pub fn count_skip(db: &Connection, id: i64) -> anyhow::Result<()> {
+    db.execute("UPDATE tracks SET skips = skips + 1 WHERE id = ?1", [id])?;
     Ok(())
 }

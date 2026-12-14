@@ -308,7 +308,7 @@ async function renderQueue() {
     box.querySelectorAll("li").forEach((li) => (li.ondblclick = () => playIds(S.queue, +li.dataset.i)));
     markPlaying();
   });
-  $("queue-total").textContent = S.queue.length ? `${S.queue.length.toLocaleString()} songs · ${fmtLong(total)}` : "Double-click a song to start playing.";
+  $("queue-total").textContent = S.queue.length ? `${S.queue.length.toLocaleString()} song${S.queue.length === 1 ? "" : "s"} · ${fmtLong(total)}` : "Double-click a song to start playing.";
 }
 
 function fmtLong(sec) {
@@ -339,6 +339,7 @@ async function pollStatus() {
   try {
     const st = await invoke("status");
     S.status = st;
+    S.clock = { pos: st.position, at: performance.now(), playing: st.state === "playing", speed: (st.sing && st.sing.speed) || 1 };
     const t = st.track_id != null ? S.byId.get(st.track_id) : null;
     // SVG elements have no .hidden property, so set the attribute itself
     $("ico-play").toggleAttribute("hidden", st.state === "playing");
@@ -363,6 +364,8 @@ async function pollStatus() {
 async function onTrackChanged(t) {
   markPlaying();
   if (!t) return;
+  loadLyrics(t);
+  updateFsInfo(t);
   $("np-title").textContent = t.title;
   $("np-artist").textContent = t.artist;
   $("np-meta").textContent = [t.album, t.year || "", t.genre].filter(Boolean).join(" · ");
@@ -379,6 +382,7 @@ async function onTrackChanged(t) {
   }
   $("side-art").hidden = !small;
   $("side-art-empty").hidden = !!small;
+  $("side-art-empty").textContent = "♪";
   if (small) $("side-art").src = small;
 }
 
@@ -406,20 +410,37 @@ const viz = { canvas: null, ctx: null, prev: [], peaks: [], level: 0, angle: 0, 
 
 function vizLoop(ts) {
   requestAnimationFrame(vizLoop);
-  if (S.tab !== "nowplaying") return;
-  if (ts - viz.last < 33) return; // ~30 fps
+  const fs = !$("fs").hidden;
+  if (S.tab !== "nowplaying" && !fs) return;
+  tickLyrics();
+  if (ts - viz.last < (fs ? 16 : 33)) return; // 60 fps full screen, 30 otherwise
   viz.last = ts;
-  const c = viz.canvas;
-  const w = c.clientWidth, h = c.clientHeight;
-  if (!w || !h) return;
-  const dpr = window.devicePixelRatio || 1;
-  if (c.width !== w * dpr || c.height !== h * dpr) {
-    c.width = w * dpr;
-    c.height = h * dpr;
-  }
   const playing = S.status.state === "playing";
-  const fetch = playing ? invoke("viz", { bands: 48 }) : Promise.resolve(null);
-  fetch.then((f) => drawViz(f, w, h, dpr)).catch(() => {});
+  const fetch = playing && !viz.busy ? (viz.busy = true, invoke("viz", { bands: 64 })) : Promise.resolve(null);
+  fetch.then((f) => {
+    viz.busy = false;
+    if (f) f.beat = detectBeat(f.level, ts);
+    if (S.viz.startsWith("plugin:")) return feedPlugin(f, ts);
+    const c = fs ? $("fs-canvas") : viz.canvas;
+    const w = c.clientWidth, h = c.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(h * dpr);
+    }
+    drawViz(c.getContext("2d"), f, w, h, dpr);
+  }).catch(() => { viz.busy = false; });
+}
+
+// a simple beat flag for visualizers: loudness well above its recent average
+function detectBeat(level, ts) {
+  viz.avg = (viz.avg ?? level) * 0.95 + level * 0.05;
+  if (level > viz.avg * 1.3 && level > 0.06 && ts - (viz.lastBeat || 0) > 260) {
+    viz.lastBeat = ts;
+    return true;
+  }
+  return false;
 }
 
 function vizColors() {
@@ -427,12 +448,12 @@ function vizColors() {
   return { o: cs.getPropertyValue("--orange").trim(), hi: cs.getPropertyValue("--orange-hi").trim() };
 }
 
-function drawViz(frame, w, h, dpr) {
-  const ctx = viz.ctx;
+function drawViz(ctx, frame, w, h, dpr) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   const n = 48;
-  const target = frame ? frame.bands : new Array(n).fill(0);
+  // 64 bands come in; the built-in looks use 48 of them (up to ~11 kHz)
+  const target = frame ? frame.bands.slice(0, n) : new Array(n).fill(0);
   for (let i = 0; i < n; i++) {
     const p = viz.prev[i] || 0;
     const v = target[i] || 0;
@@ -449,8 +470,8 @@ function drawViz(frame, w, h, dpr) {
     ctx.shadowColor = hi;
     ctx.shadowBlur = 12;
     ctx.beginPath();
-    for (let i = 0; i < 256; i++) {
-      const x = (i / 255) * w;
+    for (let i = 0; i < wave.length; i++) {
+      const x = (i / (wave.length - 1)) * w;
       const y = h / 2 + (wave[i] || 0) * h * 0.42;
       i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
     }
@@ -556,6 +577,12 @@ function fillSettings() {
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.checked = r.value === draft.skin));
   $("set-org-folder").textContent = draft.organize_folder;
   $("set-acoustid").value = draft.acoustid_user_key || "";
+  $("set-xf").value = draft.crossfade || 0;
+  $("set-xf-v").textContent = draft.crossfade ? `${draft.crossfade} s` : "Off";
+  $("set-xf").oninput = (e) => { draft.crossfade = +e.target.value; $("set-xf-v").textContent = draft.crossfade ? `${draft.crossfade} s` : "Off"; };
+  $("set-savelyr").checked = draft.save_lyrics !== false;
+  $("set-savelyr").onchange = (e) => (draft.save_lyrics = e.target.checked);
+  fillDjSettings();
 }
 function applySkin(skin) {
   document.documentElement.dataset.skin = skin === "sunmetal" ? "sunmetal" : "classic";
@@ -583,7 +610,6 @@ function wire() {
   document.querySelectorAll(".tab").forEach((b) => (b.onclick = () => { showTab(b.dataset.tab); if (b.dataset.tab === "sync") renderSync(); }));
   document.querySelectorAll(".src").forEach((b) => (b.onclick = () => showSource(b.dataset.src)));
   document.querySelectorAll("[data-goto]").forEach((b) => (b.onclick = () => showSource(b.dataset.goto)));
-  document.querySelectorAll(".viz-pick button").forEach((b) => (b.onclick = () => setViz(b.dataset.viz)));
 
   const addMusic = async () => {
     const paths = await pickFolders(true);
@@ -628,6 +654,7 @@ function wire() {
 
   document.addEventListener("keydown", (e) => {
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (!$("fs").hidden && e.key === "Escape") { exitFullScreen(); return; }
     if (e.key === "Escape") { hideMenu(); }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "i" && S.sel.size) { e.preventDefault(); openInfo([...S.sel]); return; }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a" && S.tab === "library") { e.preventDefault(); selectIds(S.visible.map((t) => t.id)); return; }
@@ -636,15 +663,6 @@ function wire() {
     else if (e.code === "ArrowRight" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "next" });
     else if (e.code === "ArrowLeft" && (e.metaKey || e.ctrlKey)) invoke("transport", { action: "prev" });
   });
-}
-
-function setViz(v) {
-  S.viz = v;
-  document.querySelectorAll(".viz-pick button").forEach((b) => b.classList.toggle("on", b.dataset.viz === v));
-  if (S.settings && S.settings.visualizer !== v) {
-    S.settings.visualizer = v;
-    invoke("save_settings", { settings: S.settings });
-  }
 }
 
 async function main() {
@@ -656,7 +674,7 @@ async function main() {
   S.settings = await invoke("get_settings");
   applySkin(S.settings.skin);
   $("volume").value = Math.round((S.settings.volume ?? 0.8) * 100);
-  setViz(S.settings.visualizer || "bars");
+  await initNowPlaying();
   showTab("library");
 
   listen("scan-progress", (e) => {
