@@ -508,9 +508,11 @@ fn dj_stop(st: State<AppState>) {
     st.jobs.dj_stop.store(true, Ordering::SeqCst);
 }
 
+/// Runs off the main thread: on a Mac, the first look at a USB drive can
+/// wait on a privacy prompt, and the window must stay usable meanwhile.
 #[tauri::command]
-fn encore_devices() -> Vec<encore::Device> {
-    encore::devices()
+async fn encore_devices() -> R<Vec<encore::Device>> {
+    tauri::async_runtime::spawn_blocking(encore::devices).await.map_err(err)
 }
 
 /// Writes DJ analysis for every song on an Encore iPod.

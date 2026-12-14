@@ -20,7 +20,15 @@ pub struct Device {
 pub fn devices() -> Vec<Device> {
     let mut roots: Vec<PathBuf> = Vec::new();
     #[cfg(target_os = "macos")]
-    roots.extend(std::fs::read_dir("/Volumes").into_iter().flatten().flatten().map(|e| e.path()));
+    roots.extend(
+        std::fs::read_dir("/Volumes")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            // the startup disk and disk images (.dmg) are never an iPod
+            .filter(|p| !std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(true)),
+    );
     #[cfg(target_os = "linux")]
     {
         let user = std::env::var("USER").unwrap_or_default();

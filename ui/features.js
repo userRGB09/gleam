@@ -447,7 +447,11 @@ async function renderSync() {
     $("dj-analyze").textContent = "Stop";
     $("dj-analyze").disabled = false;
   }
+  $("dev-refresh").disabled = true;
+  $("dev-refresh").textContent = "Checking…";
   const devs = await invoke("encore_devices").catch(() => []);
+  $("dev-refresh").disabled = false;
+  $("dev-refresh").textContent = "Check Again";
   S.device = devs[0] || null;
   $("enc-row").hidden = !S.device;
   if (S.device) {
@@ -462,6 +466,10 @@ async function renderSync() {
 }
 
 function wireFeatures() {
+  // No browser menu ("Reload") on right-click: Gleam has its own menus.
+  document.addEventListener("contextmenu", (e) => {
+    if (!e.target.closest("input, textarea")) e.preventDefault();
+  });
   document.addEventListener("click", (e) => { if (!$("ctx").contains(e.target)) hideMenu(); });
   window.addEventListener("blur", hideMenu);
   $("lib-scroll").addEventListener("scroll", hideMenu);
