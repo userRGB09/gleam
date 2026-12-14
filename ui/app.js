@@ -151,6 +151,7 @@ function render() {
   const el = $("lib-content");
   $("crumb").innerHTML = `Library <b>›</b> Music <b>›</b> <strong>${esc(SOURCE_NAMES[S.source] || "All Music")}</strong>`;
   S.visible = list;
+  if (S.source.startsWith("pl:")) return renderPlaylist(el);
   if (S.source === "dupes") return renderDupes(el);
   if (S.source === "review") return renderReview(el);
 
@@ -226,8 +227,8 @@ function trackTable(tracks, flat, offset = 0) {
   const djc = (t) => `<td class="c-bpm">${t.bpm ? Math.round(t.bpm) : ""}</td><td class="c-key">${esc(t.key)}</td>`;
   const sel = (t) => (S.sel.has(t.id) ? ` class="sel"` : "");
   const rows = tracks.map((t, i) => flat
-    ? `<tr data-id="${t.id}"${sel(t)}><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
-    : `<tr data-id="${t.id}"${sel(t)}><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
+    ? `<tr data-id="${t.id}"${sel(t)} draggable="true"><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
+    : `<tr data-id="${t.id}"${sel(t)} draggable="true"><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
   return `<table class="t"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -266,6 +267,12 @@ function bindRows(root) {
     tr.ondblclick = () => {
       const ids = S.visible.map((t) => t.id);
       playIds(ids, ids.indexOf(+tr.dataset.id));
+    };
+    tr.ondragstart = (e) => {
+      const id = +tr.dataset.id;
+      const ids = S.sel.has(id) ? [...S.sel] : [id];
+      e.dataTransfer.setData("application/x-gleam-ids", JSON.stringify(ids));
+      e.dataTransfer.effectAllowed = "copy";
     };
   });
 }
@@ -420,7 +427,7 @@ function vizLoop(ts) {
   fetch.then((f) => {
     viz.busy = false;
     if (f) f.beat = detectBeat(f.level, ts);
-    if (S.viz.startsWith("plugin:")) return feedPlugin(f, ts);
+    if (framed(S.viz)) return feedPlugin(f, ts);
     const c = fs ? $("fs-canvas") : viz.canvas;
     const w = c.clientWidth, h = c.clientHeight;
     if (!w || !h) return;
@@ -643,8 +650,8 @@ function wire() {
       fillSettings();
     }
   };
-  document.querySelectorAll('input[name=skin]').forEach((r) => (r.onchange = () => { draft.skin = r.value; applySkin(r.value); }));
-  $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); };
+  document.querySelectorAll('input[name=skin]').forEach((r) => (r.onchange = () => { draft.skin = r.value; draft.theme = null; applyTheme(null); applySkin(r.value); }));
+  $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); if (S.settings.theme) applyTheme(S.settings.theme); };
   $("set-save").onclick = async () => {
     draft.acoustid_user_key = $("set-acoustid").value.trim();
     await invoke("save_settings", { settings: draft });
@@ -675,6 +682,9 @@ async function main() {
   applySkin(S.settings.skin);
   $("volume").value = Math.round((S.settings.volume ?? 0.8) * 100);
   await initNowPlaying();
+  initPlaylists();
+  initEffects();
+  initThemes();
   showTab("library");
 
   listen("scan-progress", (e) => {

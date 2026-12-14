@@ -10,9 +10,17 @@ Stage 1 (this build):
 - **Library:** like iTunes Media, Gleam keeps your music in its own folder (`Music/Gleam/Gleam Media`). Click Add Music or drag songs onto the window, and they are copied in and sorted by artist and album. In Settings you can switch to watching folders where they are instead.
 - **Playback:** MP3, AAC/M4A, Apple Lossless, FLAC, Ogg Vorbis, WAV and AIFF.
 - **Views:** album-grouped list, album grid, Home, Now Playing, and the Now Playing List.
-- **Visualizers:** Bars, Wave and Sunrays.
+- **Visualizers:** Bars, Wave, Sunrays, MilkDrop, and Gleam's own takes on the classic Windows Media Player styles: Alchemy, Bars & Waves, Ambience and Battery.
 - **Ratings and play counts.**
 - **Skins:** Classic White (default) and SunMetal.
+- **Theme Designer** (Settings → Look): make your own SunMetal, or a light Aero-style glass theme. You can set hue, saturation, brightness, contrast, luminosity, accent and glow. You can add sunrays, or frosted glass with transparency and blur. On macOS and Windows 11 the window itself can turn to real glass, so the desktop shows through. Themes you make are saved.
+- **Playlists:** create, rename, delete, drag songs in or reorder them, and use Smart playlists built from rules (genre, year, rating, plays, BPM, key, energy, added or last played). Smart playlists can start from templates.
+- **Mix (DJ transitions on your own playlists):** open a playlist, choose Edit Mix, and pick any gap between two songs.
+  - The editor shows both songs' waveforms and beat grids. You can set the blend to 2, 4, 8 or 16 bars, and drag where each song goes out or comes in (it snaps to bars).
+  - Choose a preset (Smooth, Fade, Rise, Filter, Echo Out, Bass Swap, Cut) or Custom: volume curves, lows, mids and highs, low-pass and high-pass. Preview plays the transition.
+  - **Smart Reorder** puts the songs in an order where tempo and key flow.
+  - BPM and Camelot key are shown next to each song. Blends are beatmatched only while they play; keys are never changed.
+- **Effects:** for the music and for the DJ's voice. A 5-band EQ, echo, reverb, chorus, flanger, robot, telephone, lo-fi, drive, stereo width and voice pitch, with presets.
 
 - **Get Info and Look Up** (right-click a song or album): finds the album on MusicBrainz, or recognizes untagged songs by their sound with AcoustID. You check the changes before they're saved. Also adds the front cover from Cover Art Archive (saved as a JPEG that Encore can display) and timed lyrics from LRCLIB (saved as `.lrc` files for Sing on Encore).
 - **Fix Missing Info**: looks up every album that's missing its cover, year or genre. Sure matches are saved right away; the rest wait in Needs Review. Gleam never renames songs in a batch without asking.
@@ -23,6 +31,7 @@ Stage 1 (this build):
   - Synced lyrics: from the song's `.lrc` file, or found on LRCLIB while it plays. Tap a line to jump to it.
   - Full Screen: visualizer, big karaoke lyrics, and controls that hide while you watch.
 - **Add-on visualizers:** download them from the gallery (`visualizers/` in this repo), or add your own `.gleamviz` or `.js` file. They run in a sandbox. See `visualizers/README.md`.
+- **MilkDrop:** plays `.milk` presets with butterchurn (WebGL 2). It comes with a pack of presets; add your own `.milk` files from More Visualizers → Add from File. Windows Media Player visualization plug-ins are Windows DLLs that only run inside WMP, so Gleam can't load them.
 - **Sing:** turn the singer down, change the key, slow it down or speed it up.
   - The singer is removed by an AI model (MDX-Net Kim Vocal 2, from the Ultimate Vocal Remover project), run by ONNX Runtime.
   - On Apple silicon it runs through Core ML (Neural Engine and GPU); elsewhere it runs on the CPU.
@@ -30,11 +39,13 @@ Stage 1 (this build):
   - Until the AI is ready, or on computers that can't run it (Intel Macs), a mid/side filter takes over.
   - Key and speed changes use Signalsmith Stretch.
 - **Encore DJ on the computer:**
-  - Picks songs from your plays, ratings and skips, in themed runs: On Repeat, Throwbacks, Rediscover, Fresh Finds, genre runs.
-  - Mixes beatmatched and in key, with a bass swap.
-  - Talks between songs in your computer's own voice.
-  - **Switch It Up** changes the vibe right away.
-  - Takes requests: "something chill", "90s", "more like this", an artist or a genre.
+  - A personal radio stream that rotates through Heavy Rotation, Forgotten Favorites, New for You, and genre runs or what's fresh. It picks from your plays, ratings and skips.
+  - **Switch It Up** changes the vibe right away. Suggested prompts appear as pills, built from your library and what's playing.
+  - Requests by text or by voice: "something chill", "90s", "more like this", an artist or a genre. Spoken requests are turned into text on your computer by Whisper (tiny, English), a one-time download of about 125 MB. Nothing you say leaves your computer.
+  - Four hosts with their own way of talking, voice and voice effect: Encore, Nova, Sage and Static. You can turn commentary on or off.
+  - Steering: Skip, Not This, Less Like This, More Like This, and Pick Something Else for Up Next. Each song says why it was picked. The session history lets you play a song again.
+  - Mixes beatmatched and in key. It picks a transition that suits the move (a rise when the energy lifts, an echo-out when keys clash).
+  - What it doesn't do: it never changes a song's key, and tempo changes last only for a blend. Sing's Key and Speed are off while the DJ plays.
   - Everything runs on your computer.
 - **Crossfade** between songs (Settings), up to 12 seconds.
 

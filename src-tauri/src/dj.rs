@@ -46,7 +46,9 @@ fn resample(x: &[f32], from: f32, to: f32) -> Vec<f32> {
     // Box-filter first when going down a lot, then interpolate.
     let factor = (from / to).floor().max(1.0) as usize;
     let pre: Vec<f32> = if factor > 1 {
-        x.chunks(factor).map(|c| c.iter().sum::<f32>() / c.len() as f32).collect()
+        x.chunks(factor)
+            .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+            .collect()
     } else {
         x.to_vec()
     };
@@ -76,7 +78,10 @@ pub fn fingerprint(mono: &[f32]) -> Vec<u32> {
         return Vec::new();
     }
     let n = mono.len().min((SR * 120.0) as usize);
-    let pcm: Vec<i16> = mono[..n].iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+    let pcm: Vec<i16> = mono[..n]
+        .iter()
+        .map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+        .collect();
     fp.consume(&pcm);
     fp.finish();
     fp.fingerprint().to_vec()
@@ -119,7 +124,9 @@ pub fn similarity(a: &[u32], b: &[u32]) -> f32 {
 // ------------------------------------------------------------------ helpers
 
 fn hann(n: usize) -> Vec<f32> {
-    (0..n).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos()).collect()
+    (0..n)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / n as f32).cos())
+        .collect()
 }
 
 /// Magnitude spectrogram, frames centred like librosa (reflect padding).
@@ -167,7 +174,9 @@ fn mel_bank(bands: usize, nfft: usize) -> Vec<(usize, Vec<f32>)> {
     let bins = nfft / 2 + 1;
     let fmax = SR / 2.0;
     let (lo, hi) = (hz_to_mel(0.0), hz_to_mel(fmax));
-    let pts: Vec<f32> = (0..bands + 2).map(|i| mel_to_hz(lo + (hi - lo) * i as f32 / (bands + 1) as f32)).collect();
+    let pts: Vec<f32> = (0..bands + 2)
+        .map(|i| mel_to_hz(lo + (hi - lo) * i as f32 / (bands + 1) as f32))
+        .collect();
     let bin_hz = SR / nfft as f32;
     (0..bands)
         .map(|b| {
@@ -224,18 +233,35 @@ fn onset_strength(spec: &[Vec<f32>]) -> Vec<f32> {
         .iter()
         .map(|fr| {
             bank.iter()
-                .map(|(first, w)| w.iter().enumerate().map(|(i, wi)| wi * fr[first + i] * fr[first + i]).sum::<f32>())
+                .map(|(first, w)| {
+                    w.iter()
+                        .enumerate()
+                        .map(|(i, wi)| wi * fr[first + i] * fr[first + i])
+                        .sum::<f32>()
+                })
                 .collect()
         })
         .collect();
-    let top = mel.iter().flat_map(|r| r.iter()).cloned().fold(1e-10f32, f32::max);
+    let top = mel
+        .iter()
+        .flat_map(|r| r.iter())
+        .cloned()
+        .fold(1e-10f32, f32::max);
     let db: Vec<Vec<f32>> = mel
         .iter()
-        .map(|r| r.iter().map(|v| (10.0 * (v.max(1e-10) / top).log10()).max(-80.0)).collect())
+        .map(|r| {
+            r.iter()
+                .map(|v| (10.0 * (v.max(1e-10) / top).log10()).max(-80.0))
+                .collect()
+        })
         .collect();
     let mut on = vec![0.0f32; db.len()];
     for t in 1..db.len() {
-        let s: f32 = db[t].iter().zip(&db[t - 1]).map(|(a, b)| (a - b).max(0.0)).sum();
+        let s: f32 = db[t]
+            .iter()
+            .zip(&db[t - 1])
+            .map(|(a, b)| (a - b).max(0.0))
+            .sum();
         on[t] = s / 64.0;
     }
     on
@@ -255,7 +281,12 @@ fn estimate_period(on: &[f32]) -> f32 {
     let min_lag = (fps * 60.0 / 240.0) as usize;
     let max_lag = ((fps * 60.0 / 40.0) as usize).min(n / 2);
     let mut ac = vec![0.0f32; max_lag + 2];
-    for (lag, slot) in ac.iter_mut().enumerate().take(max_lag + 2).skip(min_lag.max(1)) {
+    for (lag, slot) in ac
+        .iter_mut()
+        .enumerate()
+        .take(max_lag + 2)
+        .skip(min_lag.max(1))
+    {
         let mut s = 0.0;
         for i in 0..n - lag {
             s += x[i] * x[i + lag];
@@ -302,11 +333,15 @@ fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
     }
     let sd = {
         let m = on.iter().sum::<f32>() / n as f32;
-        (on.iter().map(|v| (v - m).powi(2)).sum::<f32>() / n as f32).sqrt().max(1e-9)
+        (on.iter().map(|v| (v - m).powi(2)).sum::<f32>() / n as f32)
+            .sqrt()
+            .max(1e-9)
     };
     let norm: Vec<f32> = on.iter().map(|v| v / sd).collect();
     let p = period.round() as isize;
-    let win: Vec<f32> = (-p..=p).map(|i| (-0.5 * (i as f32 * 32.0 / period).powi(2)).exp()).collect();
+    let win: Vec<f32> = (-p..=p)
+        .map(|i| (-0.5 * (i as f32 * 32.0 / period).powi(2)).exp())
+        .collect();
     let local: Vec<f32> = (0..n as isize)
         .map(|i| {
             let mut s = 0.0;
@@ -339,7 +374,8 @@ fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
             j += 1;
         }
         let i_u = i as usize;
-        if best.1 >= 0 && !(first && local[i_u] < 0.01 * local.iter().cloned().fold(0.0, f32::max)) {
+        if best.1 >= 0 && !(first && local[i_u] < 0.01 * local.iter().cloned().fold(0.0, f32::max))
+        {
             cum[i_u] = local[i_u] + best.0;
             back[i_u] = best.1;
         } else {
@@ -350,12 +386,18 @@ fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
         }
     }
     // last beat: the final strong local maximum of the cumulative score
-    let maxima: Vec<usize> = (1..n.saturating_sub(1)).filter(|&i| cum[i] > cum[i - 1] && cum[i] >= cum[i + 1]).collect();
+    let maxima: Vec<usize> = (1..n.saturating_sub(1))
+        .filter(|&i| cum[i] > cum[i - 1] && cum[i] >= cum[i + 1])
+        .collect();
     if maxima.is_empty() {
         return Vec::new();
     }
     let med = median(&maxima.iter().map(|&i| cum[i]).collect::<Vec<_>>());
-    let mut last = *maxima.iter().rev().find(|&&i| cum[i] >= 0.5 * med).unwrap_or(&maxima[maxima.len() - 1]);
+    let mut last = *maxima
+        .iter()
+        .rev()
+        .find(|&&i| cum[i] >= 0.5 * med)
+        .unwrap_or(&maxima[maxima.len() - 1]);
     let mut beats = vec![last];
     while back[last] >= 0 {
         last = back[last] as usize;
@@ -366,18 +408,27 @@ fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
     let strength: Vec<f32> = beats.iter().map(|&b| local[b]).collect();
     let thr = 0.5 * (strength.iter().map(|v| v * v).sum::<f32>() / strength.len() as f32).sqrt();
     let s = strength.iter().position(|&v| v >= thr).unwrap_or(0);
-    let e = strength.iter().rposition(|&v| v >= thr).unwrap_or(beats.len() - 1);
+    let e = strength
+        .iter()
+        .rposition(|&v| v >= thr)
+        .unwrap_or(beats.len() - 1);
     beats[s..=e].to_vec()
 }
 
 // ------------------------------------------------------------------- key
 
 // Krumhansl-Schmuckler profiles and the Camelot wheel, as in gleam_prep.py
-const MAJOR: [f32; 12] = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
-const MINOR: [f32; 12] = [6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+const MAJOR: [f32; 12] = [
+    6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88,
+];
+const MINOR: [f32; 12] = [
+    6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17,
+];
 const CAMELOT_MAJOR: [u8; 12] = [8, 3, 10, 5, 12, 7, 2, 9, 4, 11, 6, 1];
 const CAMELOT_MINOR: [u8; 12] = [5, 12, 7, 2, 9, 4, 11, 6, 1, 8, 3, 10];
-pub const PITCHES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+pub const PITCHES: [&str; 12] = [
+    "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B",
+];
 
 /// Chroma of the harmonic part only (C2..C7), so drums don't colour the key.
 fn chroma(y: &[f32]) -> [f32; 12] {
@@ -385,7 +436,10 @@ fn chroma(y: &[f32]) -> [f32; 12] {
     let hop = 2048;
     let spec = stft(y, nfft, hop);
     let bin_hz = SR / nfft as f32;
-    let (lo, hi) = ((65.4 / bin_hz) as usize, ((2093.0 / bin_hz) as usize).min(nfft / 2));
+    let (lo, hi) = (
+        (65.4 / bin_hz) as usize,
+        ((2093.0 / bin_hz) as usize).min(nfft / 2),
+    );
     let frames = spec.len();
     // harmonic/percussive split by median filtering (time for harmonic,
     // frequency for percussive), then a soft mask
@@ -404,7 +458,11 @@ fn chroma(y: &[f32]) -> [f32; 12] {
                 col.push(spec[t][bb]);
             }
             let p = median(&col);
-            let mask = if h + p > 0.0 { h * h / (h * h + p * p) } else { 0.0 };
+            let mask = if h + p > 0.0 {
+                h * h / (h * h + p * p)
+            } else {
+                0.0
+            };
             let m = spec[t][b] * mask;
             if m <= 0.0 {
                 continue;
@@ -432,8 +490,16 @@ fn detect_key(ch: &[f32; 12]) -> (u8, char, String) {
         }
     }
     let (_, pc, minor) = best;
-    let num = if minor { CAMELOT_MINOR[pc] } else { CAMELOT_MAJOR[pc] };
-    (num, if minor { 'A' } else { 'B' }, format!("{}{}", PITCHES[pc], if minor { "m" } else { "" }))
+    let num = if minor {
+        CAMELOT_MINOR[pc]
+    } else {
+        CAMELOT_MAJOR[pc]
+    };
+    (
+        num,
+        if minor { 'A' } else { 'B' },
+        format!("{}{}", PITCHES[pc], if minor { "m" } else { "" }),
+    )
 }
 
 // --------------------------------------------------------------- analysis
@@ -453,7 +519,15 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
     let bin_hz = SR / NFFT as f32;
     let low_bins = (150.0 / bin_hz) as usize;
     let low: Vec<f32> = spec.iter().map(|fr| fr[..low_bins].iter().sum()).collect();
-    let low_on: Vec<f32> = (0..low.len()).map(|i| if i == 0 { 0.0 } else { (low[i] - low[i - 1]).max(0.0) }).collect();
+    let low_on: Vec<f32> = (0..low.len())
+        .map(|i| {
+            if i == 0 {
+                0.0
+            } else {
+                (low[i] - low[i - 1]).max(0.0)
+            }
+        })
+        .collect();
     let beat_t: Vec<f32> = beats.iter().map(|&b| b as f32 / fps).collect();
 
     // One steady beat grid for the whole song (Encore stores only the tempo
@@ -476,7 +550,10 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
         }
         // a little tolerance: the strongest frame within +-1
         let lo = k.saturating_sub(1);
-        env[lo..=(k + 1).min(env.len() - 1)].iter().cloned().fold(0.0, f32::max)
+        env[lo..=(k + 1).min(env.len() - 1)]
+            .iter()
+            .cloned()
+            .fold(0.0, f32::max)
     };
     let est_bpm = if beat_t.len() >= 8 {
         let d: Vec<f32> = beat_t.windows(2).map(|w| w[1] - w[0]).collect();
@@ -537,9 +614,16 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
 
     let near = |t: f32| -> f32 {
         let f = (t * fps).round() as isize;
-        (f - 2..=f + 2).filter(|&k| k >= 0 && (k as usize) < low_on.len()).map(|k| low_on[k as usize]).fold(0.0, f32::max)
+        (f - 2..=f + 2)
+            .filter(|&k| k >= 0 && (k as usize) < low_on.len())
+            .map(|k| low_on[k as usize])
+            .fold(0.0, f32::max)
     };
-    let grid = |a: f32| (0..).map(move |k| a + k as f32 * grid_s).take_while(move |&t| t < total);
+    let grid = |a: f32| {
+        (0..)
+            .map(move |k| a + k as f32 * grid_s)
+            .take_while(move |&t| t < total)
+    };
     // kicks and bass land on the beat: if they sit halfway between the grid
     // lines, the grid is half a beat off
     let on_grid: f32 = grid(anchor).map(near).sum();
@@ -556,7 +640,10 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
         }
     }
     // the first downbeat once the music has started
-    let start = beat_t.first().map(|t| (t - grid_s * 0.5).max(0.0)).unwrap_or(0.0);
+    let start = beat_t
+        .first()
+        .map(|t| (t - grid_s * 0.5).max(0.0))
+        .unwrap_or(0.0);
     let mut k = bar.1;
     while anchor + (k as f32) * grid_s < start {
         k += 4;
@@ -582,7 +669,11 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
     let mut peaks = 0usize;
     let mut last_peak: Option<usize> = None;
     for i in 1..on.len().saturating_sub(1) {
-        if on[i] > on_med * 1.5 && on[i] > on[i - 1] && on[i] >= on[i + 1] && last_peak.is_none_or(|lp| i - lp >= min_gap) {
+        if on[i] > on_med * 1.5
+            && on[i] > on[i - 1]
+            && on[i] >= on[i + 1]
+            && last_peak.is_none_or(|lp| i - lp >= min_gap)
+        {
             peaks += 1;
             last_peak = Some(i);
         }
@@ -595,13 +686,20 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
             if tot <= 0.0 {
                 0.0
             } else {
-                fr.iter().enumerate().map(|(k, m)| k as f32 * bin_hz * m).sum::<f32>() / tot
+                fr.iter()
+                    .enumerate()
+                    .map(|(k, m)| k as f32 * bin_hz * m)
+                    .sum::<f32>()
+                    / tot
             }
         })
         .collect();
     let centroid = median(&centroids);
     let c = |v: f32| v.clamp(0.0, 1.0);
-    let e = c((rms_db + 32.0) / 24.0) * 0.45 + c(onset_rate / 5.0) * 0.30 + c(centroid / 3500.0) * 0.15 + c((bpm - 70.0) / 80.0) * 0.10;
+    let e = c((rms_db + 32.0) / 24.0) * 0.45
+        + c(onset_rate / 5.0) * 0.30
+        + c(centroid / 3500.0) * 0.15
+        + c((bpm - 70.0) / 80.0) * 0.10;
     let energy = (e * 100.0).round() as i64;
 
     // Intro end / outro start from the loudness envelope, snapped to bars
@@ -623,7 +721,8 @@ pub fn analyze(y: &[f32]) -> Result<Analysis, String> {
         (downbeat_ms as f32 + k.max(0.0) * bar_ms) as i64
     };
     let intro_ms = snap(first_above.map(t).unwrap_or(0));
-    let mut outro_ms = snap(last_above.map(t).unwrap_or(length_ms)).min(snap(length_ms - (4.0 * bar_ms) as i64));
+    let mut outro_ms =
+        snap(last_above.map(t).unwrap_or(length_ms)).min(snap(length_ms - (4.0 * bar_ms) as i64));
     outro_ms = outro_ms.max((length_ms as f32 * 0.5) as i64);
 
     Ok(Analysis {
@@ -648,8 +747,14 @@ pub fn analyze_file(path: &Path) -> Result<(Analysis, Vec<u32>), String> {
 /// Camelot code ("8A") to a key name ("Am").
 pub fn key_name(camelot: &str) -> String {
     let (num, letter) = camelot.split_at(camelot.len().saturating_sub(1));
-    let Ok(n) = num.parse::<u8>() else { return String::new() };
-    let table = if letter == "A" { &CAMELOT_MINOR } else { &CAMELOT_MAJOR };
+    let Ok(n) = num.parse::<u8>() else {
+        return String::new();
+    };
+    let table = if letter == "A" {
+        &CAMELOT_MINOR
+    } else {
+        &CAMELOT_MAJOR
+    };
     table
         .iter()
         .position(|&x| x == n)
@@ -690,3 +795,68 @@ pub fn analysis_line(device_path: &str, a: &Analysis) -> String {
 
 pub const ANALYSIS_HEADER: &str =
     "# Gleam Prep analysis v1: path|bpm*10|camelot|energy|downbeat_ms|intro_ms|outro_ms|length_ms";
+
+// --------------------------------------------------------------- waveforms
+
+#[derive(serde::Serialize, Default)]
+pub struct Waveform {
+    pub from: f64,
+    pub to: f64,
+    /// loudest sample in each slice, 0..1
+    pub peaks: Vec<f32>,
+    /// share of bass in each slice, 0..1 (for colouring kicks)
+    pub lows: Vec<f32>,
+}
+
+/// A stretch of a song as `points` slices, for the Mix editor.
+pub fn waveform(path: &Path, from: f64, to: f64, points: usize) -> Result<Waveform, String> {
+    use rodio::Source;
+    let mut src = crate::decode::FileSource::open(path)?;
+    let rate = src.sample_rate() as f64;
+    let ch = src.channels() as usize;
+    let from = from.max(0.0);
+    if from > 0.0 {
+        let _ = src.try_seek(std::time::Duration::from_secs_f64(from));
+    }
+    let frames = ((to - from).max(0.1) * rate) as usize;
+    let points = points.clamp(16, 4000);
+    let per = (frames / points).max(1);
+    let a = 1.0 - (-2.0 * std::f32::consts::PI * 150.0 / rate as f32).exp();
+    let mut lp = 0.0f32;
+    let mut w = Waveform {
+        from,
+        to,
+        ..Default::default()
+    };
+    let (mut peak, mut lo, mut all, mut n) = (0.0f32, 0.0f32, 0.0f32, 0usize);
+    let mut frame_sum = 0.0f32;
+    for (i, s) in src.enumerate() {
+        frame_sum += s;
+        if (i + 1) % ch != 0 {
+            continue;
+        }
+        let m = frame_sum / ch as f32;
+        frame_sum = 0.0;
+        lp += a * (m - lp);
+        peak = peak.max(m.abs());
+        lo += lp * lp;
+        all += m * m;
+        n += 1;
+        if n == per {
+            w.peaks.push(peak.min(1.0));
+            w.lows.push(if all > 0.0 {
+                (lo / all).sqrt().min(1.0)
+            } else {
+                0.0
+            });
+            peak = 0.0;
+            lo = 0.0;
+            all = 0.0;
+            n = 0;
+            if w.peaks.len() >= points {
+                break;
+            }
+        }
+    }
+    Ok(w)
+}

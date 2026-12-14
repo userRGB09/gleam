@@ -36,6 +36,10 @@ pub struct MixPlan {
     pub bpm_out: f64,
     pub bpm_in: f64,
     pub bass_swap: bool,
+    /// how the blend sounds (volume, EQ and filter curves); None = Smooth
+    /// when beatmatched, Fade otherwise
+    #[serde(default)]
+    pub transition: Option<crate::fx::Transition>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +85,11 @@ pub struct SingSettings {
 
 impl Default for SingSettings {
     fn default() -> Self {
-        SingSettings { vocals: 1.0, key: 0.0, speed: 1.0 }
+        SingSettings {
+            vocals: 1.0,
+            key: 0.0,
+            speed: 1.0,
+        }
     }
 }
 
@@ -107,6 +115,14 @@ pub enum Cmd {
     /// blend into this song right now (seconds of blend); what was queued
     /// after the current song is replaced by it
     MixNow(QueueItem, f64),
+    /// replace whatever is queued after the current song with this one
+    /// (Encore DJ steering); ignored once the blend into the next song began
+    ReplaceNext(QueueItem),
+    /// effects on the music
+    SongFx(crate::fx::FxSettings),
+    /// play a stretch of one song into the next with its transition, to
+    /// try it out (Mix editor): (outgoing, incoming), seconds of lead-in
+    Preview(QueueItem, QueueItem, f64),
 }
 
 pub enum Event {
@@ -142,10 +158,10 @@ struct Deck {
     in_acc: f64,
     in_buf: Vec<f32>,
     out_buf: Vec<f32>,
-    // level and bass
+    // level, EQ and filters (moved by transitions)
     gain: f32,
-    bass: f32,
-    lp: [[f32; 2]; 2],
+    tone: crate::fx::DeckTone,
+    filter: crate::fx::DeckFilter,
     // Sing
     vocal_level: f32,
     vocals: Option<Arc<Vec<f32>>>,
@@ -160,7 +176,8 @@ fn lp_coef(hz: f32, rate: f32) -> f32 {
 impl Deck {
     fn open(item: QueueItem, index: usize) -> Result<Deck, String> {
         let path = std::path::Path::new(&item.path);
-        let src = std::panic::catch_unwind(|| FileSource::open(path)).unwrap_or_else(|_| Err("decoder crashed".into()))?;
+        let src = std::panic::catch_unwind(|| FileSource::open(path))
+            .unwrap_or_else(|_| Err("decoder crashed".into()))?;
         let rate = src.sample_rate();
         let channels = src.channels() as usize;
         Ok(Deck {
@@ -182,8 +199,8 @@ impl Deck {
             in_buf: Vec::new(),
             out_buf: Vec::new(),
             gain: 1.0,
-            bass: 1.0,
-            lp: [[0.0; 2]; 2],
+            tone: Default::default(),
+            filter: Default::default(),
             vocal_level: 1.0,
             vocals: None,
             kara_lp: [[0.0; 2]; 2],
@@ -249,9 +266,19 @@ impl Deck {
         (self.speed - 1.0).abs() > 0.001 || self.key.abs() > 0.01
     }
 
-    /// Renders `frames` frames at OUT_RATE into out (stereo interleaved, added
-    /// with this deck's gain). Returns false once the song has ended.
+    /// Renders `frames` frames at OUT_RATE and adds them to out with this
+    /// deck's level. Returns false once the song has ended.
     fn render(&mut self, out: &mut [f32], frames: usize) -> bool {
+        let alive = self.render_own(frames);
+        let g = self.gain;
+        for (o, v) in out.iter_mut().zip(&self.out_buf) {
+            *o += v * g;
+        }
+        alive
+    }
+
+    /// Renders into self.out_buf (EQ and filters applied, level not).
+    fn render_own(&mut self, frames: usize) -> bool {
         if self.ended {
             return false;
         }
@@ -321,20 +348,8 @@ impl Deck {
                 }
             }
         }
-        // bass (for the DJ's bass swap) and level
-        let a = lp_coef(200.0, OUT_RATE as f32);
-        for i in 0..frames {
-            for c in 0..2 {
-                let x = self.out_buf[i * 2 + c];
-                let mut y = x;
-                if (self.bass - 1.0).abs() > 0.001 {
-                    self.lp[c][0] += a * (x - self.lp[c][0]);
-                    self.lp[c][1] += a * (self.lp[c][0] - self.lp[c][1]);
-                    y = x + (self.bass - 1.0) * self.lp[c][1];
-                }
-                out[i * 2 + c] += y * self.gain;
-            }
-        }
+        let tone = self.tone;
+        self.filter.process(tone, &mut self.out_buf[..frames * 2]);
         !self.ended
     }
 }
@@ -344,7 +359,21 @@ impl Deck {
 struct Fade {
     done: u64,
     len: u64,
-    bass_swap: bool,
+    tr: crate::fx::Transition,
+}
+
+impl Fade {
+    fn new(secs: f64, tr: crate::fx::Transition) -> Fade {
+        Fade {
+            done: 0,
+            len: (secs.max(0.05) * OUT_RATE as f64) as u64,
+            tr,
+        }
+    }
+}
+
+fn default_transition(beatmatched: bool) -> crate::fx::Transition {
+    crate::fx::transition(if beatmatched { "Smooth" } else { "Fade" })
 }
 
 struct Voice {
@@ -362,6 +391,10 @@ struct Mixer {
     volume: f32,
     voice: Option<Voice>,
     duck: f32,
+    song_fx: crate::fx::Chain,
+    /// echo tail of a song that echoed out
+    echo: Option<(crate::fx::Chain, u64)>,
+    scratch: Vec<f32>,
     /// songs whose decks ended or faded out (for play counts), and changes
     finished: Vec<i64>,
     started: Vec<i64>,
@@ -374,35 +407,93 @@ impl Mixer {
         let frames = out.len() / 2;
         out.iter_mut().for_each(|s| *s = 0.0);
         if self.paused {
+            // music stopped, but a voice (a DJ line, a voice test) still plays
+            if let Some(v) = &mut self.voice {
+                for i in 0..frames {
+                    if v.pos + 1 >= v.clip.len() {
+                        break;
+                    }
+                    out[i * 2] = (v.clip[v.pos] * self.volume).clamp(-1.0, 1.0);
+                    out[i * 2 + 1] = (v.clip[v.pos + 1] * self.volume).clamp(-1.0, 1.0);
+                    v.pos += 2;
+                }
+                if v.pos + 1 >= v.clip.len() {
+                    self.voice = None;
+                }
+            }
             return;
         }
-        // fade gains (equal power) and bass swap
+        // the transition moves both decks' level, EQ and filters
+        let mut echo_send = 0.0;
         if let Some(f) = &mut self.fade {
             let t = (f.done as f32 / f.len.max(1) as f32).clamp(0.0, 1.0);
-            let half = std::f32::consts::FRAC_PI_2;
+            let (va, ta) = f.tr.out.at(t);
+            let (vb, tb) = f.tr.inn.at(t);
+            // level curves are shaped for equal loudness through the blend
+            let shape = |v: f32| (v.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin();
             if let Some(a) = &mut self.a {
-                a.gain = (t * half).cos();
-                if f.bass_swap {
-                    a.bass = (2.0 * (1.0 - t)).clamp(0.0, 1.0);
-                }
+                a.gain = shape(va);
+                a.tone = ta;
             }
             if let Some(b) = &mut self.b {
-                b.gain = (t * half).sin();
-                if f.bass_swap {
-                    b.bass = (2.0 * t).clamp(0.0, 1.0);
-                }
+                b.gain = shape(vb);
+                b.tone = tb;
             }
+            echo_send = f.tr.echo.at(t);
             f.done += frames as u64;
         }
         let mut a_alive = true;
         if let Some(a) = &mut self.a {
-            a_alive = a.render(out, frames);
+            a_alive = a.render_own(frames);
+            let g = a.gain;
+            for (o, v) in out.iter_mut().zip(&a.out_buf) {
+                *o += v * g;
+            }
+            if echo_send > 0.0 {
+                // feed the outgoing song into a ringing echo (half a beat)
+                let bpm = a
+                    .item
+                    .mix
+                    .as_ref()
+                    .map(|m| m.bpm_out)
+                    .filter(|b| *b > 0.0)
+                    .unwrap_or(120.0);
+                if self.echo.is_none() {
+                    let s = crate::fx::FxSettings {
+                        on: true,
+                        echo_mix: 1.0,
+                        echo_ms: (30000.0 / bpm) as f32,
+                        echo_feedback: 0.6,
+                        ..Default::default()
+                    };
+                    self.echo = Some((crate::fx::Chain::new(s), 0));
+                }
+                self.scratch.clear();
+                self.scratch.extend(a.out_buf.iter().map(|v| v * echo_send));
+            }
         }
         if self.fade.is_some() {
             if let Some(b) = &mut self.b {
                 b.render(out, frames);
             }
         }
+        // the echo tail rings on after the outgoing song has gone
+        if let Some((chain, idle)) = &mut self.echo {
+            if self.scratch.len() != frames * 2 {
+                self.scratch.clear();
+                self.scratch.resize(frames * 2, 0.0);
+            }
+            let fed = self.scratch.iter().any(|v| v.abs() > 1e-6);
+            chain.process(&mut self.scratch);
+            for (o, v) in out.iter_mut().zip(&self.scratch) {
+                *o += v;
+            }
+            *idle = if fed { 0 } else { *idle + frames as u64 };
+            if *idle > OUT_RATE as u64 * 5 {
+                self.echo = None;
+            }
+        }
+        self.scratch.clear();
         let fade_over = self.fade.as_ref().is_some_and(|f| f.done >= f.len);
         if fade_over || (self.fade.is_some() && !a_alive) {
             // the incoming song takes over
@@ -412,7 +503,7 @@ impl Mixer {
             self.a = self.b.take();
             if let Some(a) = &mut self.a {
                 a.gain = 1.0;
-                a.bass = 1.0;
+                a.tone = Default::default();
             }
             self.fade = None;
         } else if !a_alive && self.fade.is_none() {
@@ -422,12 +513,13 @@ impl Mixer {
             }
             if let Some(mut b) = self.b.take() {
                 b.gain = 1.0;
-                b.bass = 1.0;
+                b.tone = Default::default();
                 self.started.push(b.item.id);
                 self.advanced = true;
                 self.a = Some(b);
             }
         }
+        self.song_fx.process(out);
         // the DJ's voice, with the music ducked under it
         let want = if self.voice.is_some() { 0.4 } else { 1.0 };
         for i in 0..frames {
@@ -443,7 +535,11 @@ impl Mixer {
             out[i * 2] = (l * self.volume).clamp(-1.0, 1.0);
             out[i * 2 + 1] = (r * self.volume).clamp(-1.0, 1.0);
         }
-        if self.voice.as_ref().is_some_and(|v| v.pos + 1 >= v.clip.len()) {
+        if self
+            .voice
+            .as_ref()
+            .is_some_and(|v| v.pos + 1 >= v.clip.len())
+        {
             self.voice = None;
         }
         let mut q = viz.lock();
@@ -510,21 +606,41 @@ impl Player {
 
     pub fn start(volume: f32, on_event: Arc<dyn Fn(Event) + Send + Sync>) -> Player {
         let (tx, rx) = channel::<Cmd>();
-        let status = Arc::new(Mutex::new(Status { state: "stopped".into(), volume, sample_rate: OUT_RATE, ..Default::default() }));
+        let status = Arc::new(Mutex::new(Status {
+            state: "stopped".into(),
+            volume,
+            sample_rate: OUT_RATE,
+            ..Default::default()
+        }));
         let viz: VizBuffer = Arc::new(Mutex::new(VecDeque::with_capacity(VIZ_LEN)));
         let queue: Arc<Mutex<Vec<QueueItem>>> = Arc::new(Mutex::new(vec![]));
-        let p = Player { tx, status: status.clone(), viz: viz.clone(), queue: queue.clone() };
+        let p = Player {
+            tx,
+            status: status.clone(),
+            viz: viz.clone(),
+            queue: queue.clone(),
+        };
 
         std::thread::Builder::new()
             .name("gleam-audio".into())
             .spawn(move || {
-                let mixer = Arc::new(Mutex::new(Mixer { volume, duck: 1.0, paused: true, ..Default::default() }));
+                let mixer = Arc::new(Mutex::new(Mixer {
+                    volume,
+                    duck: 1.0,
+                    paused: true,
+                    ..Default::default()
+                }));
                 // The output stream must stay alive (and on this thread).
                 let out = OutputStream::try_default();
                 let _sink = match &out {
                     Ok((_s, h)) => match Sink::try_new(h) {
                         Ok(sink) => {
-                            sink.append(EngineSource { mixer: mixer.clone(), viz: viz.clone(), buf: Vec::new(), i: 0 });
+                            sink.append(EngineSource {
+                                mixer: mixer.clone(),
+                                viz: viz.clone(),
+                                buf: Vec::new(),
+                                i: 0,
+                            });
                             Some(sink)
                         }
                         Err(e) => {
@@ -541,12 +657,13 @@ impl Player {
                 let mut sing = SingSettings::default();
                 let mut vocals: HashMap<i64, Arc<Vec<f32>>> = HashMap::new();
 
-                let prepare = |d: &mut Deck, sing: &SingSettings, vocals: &HashMap<i64, Arc<Vec<f32>>>| {
-                    d.vocal_level = sing.vocals;
-                    d.key = sing.key;
-                    d.speed = sing.speed as f64;
-                    d.vocals = vocals.get(&d.item.id).cloned();
-                };
+                let prepare =
+                    |d: &mut Deck, sing: &SingSettings, vocals: &HashMap<i64, Arc<Vec<f32>>>| {
+                        d.vocal_level = sing.vocals;
+                        d.key = sing.key;
+                        d.speed = sing.speed as f64;
+                        d.vocals = vocals.get(&d.item.id).cloned();
+                    };
                 // opens queue[i] (skipping songs that can't be read); Some(deck)
                 let open_from = |mut i: usize, status: &Mutex<Status>| -> Option<Deck> {
                     loop {
@@ -554,7 +671,8 @@ impl Player {
                         match Deck::open(item.clone(), i) {
                             Ok(d) => return Some(d),
                             Err(e) => {
-                                status.lock().error = Some(format!("Can't play {}: {e}", item.path));
+                                status.lock().error =
+                                    Some(format!("Can't play {}: {e}", item.path));
                                 i += 1;
                             }
                         }
@@ -596,6 +714,18 @@ impl Player {
                                     start_now(d, &mut m, &status);
                                 }
                             }
+                            Cmd::ReplaceNext(item) => {
+                                let mut m = mixer.lock();
+                                if m.fade.is_none() {
+                                    m.b = None;
+                                    drop(m);
+                                    let i = status.lock().index;
+                                    let mut q = queue.lock();
+                                    q.truncate(i + 1);
+                                    q.push(item);
+                                    status.lock().queue_len = q.len();
+                                }
+                            }
                             Cmd::Append(items) => {
                                 let mut q = queue.lock();
                                 q.extend(items);
@@ -617,7 +747,8 @@ impl Player {
                                     Cmd::Pause => true,
                                     _ => !m.paused,
                                 };
-                                status.lock().state = if m.paused { "paused" } else { "playing" }.into();
+                                status.lock().state =
+                                    if m.paused { "paused" } else { "playing" }.into();
                             }
                             Cmd::Next => {
                                 let next = status.lock().index + 1;
@@ -640,7 +771,8 @@ impl Player {
                                             st.mixing = true;
                                         }
                                         m.b = Some(d);
-                                        m.fade = Some(Fade { done: 0, len: (OUT_RATE as f64 * 2.5) as u64, bass_swap: true });
+                                        m.fade =
+                                            Some(Fade::new(2.5, crate::fx::transition("Smooth")));
                                         drop(m);
                                         on_event(Event::TrackStarted(id));
                                     } else {
@@ -685,7 +817,7 @@ impl Player {
                                 m.b = None;
                                 if let Some(a) = &mut m.a {
                                     a.gain = 1.0;
-                                    a.bass = 1.0;
+                                    a.tone = Default::default();
                                     a.seek(secs);
                                 }
                                 viz.lock().clear();
@@ -722,7 +854,10 @@ impl Player {
                                 // keep only a few songs' vocals in memory
                                 if vocals.len() > 4 {
                                     let current = status.lock().track_id;
-                                    let drop_id = vocals.keys().copied().find(|k| Some(*k) != current && *k != id);
+                                    let drop_id = vocals
+                                        .keys()
+                                        .copied()
+                                        .find(|k| Some(*k) != current && *k != id);
                                     if let Some(k) = drop_id {
                                         vocals.remove(&k);
                                     }
@@ -734,7 +869,24 @@ impl Player {
                                         d.vocals = Some(data.clone());
                                     }
                                 }
-                                status.lock().sing_stems = m.a.as_ref().is_some_and(|a| a.vocals.is_some());
+                                status.lock().sing_stems =
+                                    m.a.as_ref().is_some_and(|a| a.vocals.is_some());
+                            }
+                            Cmd::SongFx(s) => mixer.lock().song_fx.set(s),
+                            Cmd::Preview(out_item, in_item, lead) => {
+                                // queue the pair, start a little before the blend
+                                let mix = in_item.mix.clone().unwrap_or_default();
+                                *queue.lock() = vec![out_item.clone(), in_item];
+                                status.lock().queue_len = 2;
+                                if let Ok(mut d) = Deck::open(out_item, 0) {
+                                    prepare(&mut d, &sing, &vocals);
+                                    d.seek((mix.out_at - lead).max(0.0));
+                                    let mut m = mixer.lock();
+                                    if let Some(a) = m.a.take() {
+                                        m.finished.push(a.item.id);
+                                    }
+                                    start_now(d, &mut m, &status);
+                                }
                             }
                             Cmd::Voice(clip) => {
                                 mixer.lock().voice = Some(Voice { clip, pos: 0 });
@@ -748,7 +900,7 @@ impl Player {
                                             m.finished.push(a.item.id);
                                         }
                                         b.gain = 1.0;
-                                        b.bass = 1.0;
+                                        b.tone = Default::default();
                                         m.a = Some(b);
                                     }
                                     m.fade = None;
@@ -762,7 +914,9 @@ impl Player {
                                     status.lock().queue_len = q.len();
                                 }
                                 drop(m);
-                                let Ok(mut d) = Deck::open(item.clone(), at) else { continue };
+                                let Ok(mut d) = Deck::open(item.clone(), at) else {
+                                    continue;
+                                };
                                 prepare(&mut d, &sing, &vocals);
                                 if let Some(mix) = &item.mix {
                                     d.seek(mix.in_at);
@@ -783,8 +937,13 @@ impl Player {
                                         st.duration = d.item.duration;
                                         st.mixing = true;
                                     }
+                                    let tr = item
+                                        .mix
+                                        .as_ref()
+                                        .and_then(|x| x.transition.clone())
+                                        .unwrap_or_else(|| crate::fx::transition("Smooth"));
                                     m.b = Some(d);
-                                    m.fade = Some(Fade { done: 0, len: (secs.max(0.5) * OUT_RATE as f64) as u64, bass_swap: true });
+                                    m.fade = Some(Fade::new(secs, tr));
                                     drop(m);
                                     on_event(Event::TrackStarted(id));
                                 }
@@ -825,7 +984,11 @@ impl Player {
                     let pos = a.seconds();
                     let a_id = a.item.id;
                     let a_index = a.index;
-                    let a_len = if a.item.duration > 0.0 { a.item.duration } else { f64::MAX };
+                    let a_len = if a.item.duration > 0.0 {
+                        a.item.duration
+                    } else {
+                        f64::MAX
+                    };
                     {
                         let mut st = status.lock();
                         if m.fade.is_none() {
@@ -843,7 +1006,10 @@ impl Player {
                     }
                     // preload the next song a little before this one ends
                     let next_mix = queue.lock().get(a_index + 1).and_then(|it| it.mix.clone());
-                    let start_mix_at = next_mix.as_ref().map(|x| x.out_at).unwrap_or(a_len - crossfade as f64);
+                    let start_mix_at = next_mix
+                        .as_ref()
+                        .map(|x| x.out_at)
+                        .unwrap_or(a_len - crossfade as f64);
                     if m.b.is_none() && pos > start_mix_at - 20.0 {
                         drop(m);
                         let nd = open_from(a_index + 1, &status);
@@ -859,12 +1025,21 @@ impl Player {
                     // time to blend into it?
                     let blend = next_mix.is_some() || crossfade > 0.0;
                     if blend && m.b.is_some() && pos >= start_mix_at {
-                        let (len, swap, rate) = match &next_mix {
+                        let (len, tr, rate) = match &next_mix {
                             Some(x) => {
-                                let r = if x.bpm_out > 0.0 && x.bpm_in > 0.0 { x.bpm_out / x.bpm_in } else { 1.0 };
-                                (x.fade, x.bass_swap, if (r - 1.0).abs() <= 0.08 { r } else { 1.0 })
+                                let r = if x.bpm_out > 0.0 && x.bpm_in > 0.0 {
+                                    x.bpm_out / x.bpm_in
+                                } else {
+                                    1.0
+                                };
+                                let r = if (r - 1.0).abs() <= 0.08 { r } else { 1.0 };
+                                let tr = x
+                                    .transition
+                                    .clone()
+                                    .unwrap_or_else(|| default_transition(x.bass_swap));
+                                (x.fade, tr, r)
                             }
-                            None => (crossfade as f64, false, 1.0),
+                            None => (crossfade as f64, crate::fx::transition("Fade"), 1.0),
                         };
                         if let Some(b) = &mut m.b {
                             b.gain = 0.0;
@@ -874,7 +1049,7 @@ impl Player {
                             let id = b.item.id;
                             let idx = b.index;
                             let dur = b.item.duration;
-                            m.fade = Some(Fade { done: 0, len: (len.max(0.5) * OUT_RATE as f64) as u64, bass_swap: swap });
+                            m.fade = Some(Fade::new(len.max(0.05), tr));
                             {
                                 let mut st = status.lock();
                                 st.track_id = Some(id);
@@ -906,7 +1081,12 @@ mod tests {
     use super::*;
 
     fn item(path: &str) -> QueueItem {
-        QueueItem { id: 1, path: path.into(), duration: 0.0, mix: None }
+        QueueItem {
+            id: 1,
+            path: path.into(),
+            duration: 0.0,
+            mix: None,
+        }
     }
 
     /// strongest frequency of a mono signal, by zero crossings
@@ -919,7 +1099,21 @@ mod tests {
     fn speed_keeps_key_and_key_keeps_speed() {
         // 440 Hz sine, 10 s
         let p = "/tmp/eng_sine.wav";
-        let st = std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=10", "-ac", "2", p]).status().unwrap();
+        let st = std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=440:d=10",
+                "-ac",
+                "2",
+                p,
+            ])
+            .status()
+            .unwrap();
         assert!(st.success());
         let mut d = Deck::open(item(p), 0).unwrap();
         d.speed = 1.25;
@@ -931,7 +1125,10 @@ mod tests {
         d.render(&mut out, 44100);
         let mono: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
         let f = freq(&mono, 44100.0);
-        println!("speed 1.25: pos {:.2}s after 2s, pitch {f:.0} Hz", d.seconds());
+        println!(
+            "speed 1.25: pos {:.2}s after 2s, pitch {f:.0} Hz",
+            d.seconds()
+        );
         assert!((d.seconds() - 2.5).abs() < 0.1);
         assert!((f - 440.0).abs() < 8.0);
 
@@ -953,8 +1150,22 @@ mod tests {
         // centre: 1 kHz voice-like tone; sides: 500 Hz only on the left
         let p = "/tmp/eng_kara.wav";
         let st = std::process::Command::new("ffmpeg")
-            .args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=f=1000:d=4", "-f", "lavfi", "-i", "sine=f=500:d=4",
-                   "-filter_complex", "[0][1]amerge=inputs=2,pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0", p])
+            .args([
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=1000:d=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=f=500:d=4",
+                "-filter_complex",
+                "[0][1]amerge=inputs=2,pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0",
+                p,
+            ])
             .status()
             .unwrap();
         assert!(st.success());
@@ -963,8 +1174,14 @@ mod tests {
             d.vocal_level = level;
             let mut out = vec![0.0f32; 44100 * 2];
             d.render(&mut out, 44100);
-            let mid: f32 = out.chunks(2).map(|f| (0.5 * (f[0] + f[1])).powi(2)).sum::<f32>();
-            let side: f32 = out.chunks(2).map(|f| (0.5 * (f[0] - f[1])).powi(2)).sum::<f32>();
+            let mid: f32 = out
+                .chunks(2)
+                .map(|f| (0.5 * (f[0] + f[1])).powi(2))
+                .sum::<f32>();
+            let side: f32 = out
+                .chunks(2)
+                .map(|f| (0.5 * (f[0] - f[1])).powi(2))
+                .sum::<f32>();
             (mid.sqrt(), side.sqrt())
         };
         let (m1, s1) = rms(1.0);
@@ -979,15 +1196,33 @@ mod tests {
         let a = "/tmp/eng_a.wav";
         let b = "/tmp/eng_b.wav";
         for (p, f) in [(a, 300), (b, 600)] {
-            std::process::Command::new("ffmpeg").args(["-loglevel", "error", "-y", "-f", "lavfi", "-i", &format!("sine=f={f}:d=6"), "-ac", "2", p]).status().unwrap();
+            std::process::Command::new("ffmpeg")
+                .args([
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("sine=f={f}:d=6"),
+                    "-ac",
+                    "2",
+                    p,
+                ])
+                .status()
+                .unwrap();
         }
         let viz: VizBuffer = Default::default();
-        let mut m = Mixer { volume: 1.0, duck: 1.0, ..Default::default() };
+        let mut m = Mixer {
+            volume: 1.0,
+            duck: 1.0,
+            ..Default::default()
+        };
         m.a = Some(Deck::open(QueueItem { id: 1, ..item(a) }, 0).unwrap());
         let mut nb = Deck::open(QueueItem { id: 2, ..item(b) }, 1).unwrap();
         nb.gain = 0.0;
         m.b = Some(nb);
-        m.fade = Some(Fade { done: 0, len: 44100 * 2, bass_swap: true });
+        m.fade = Some(Fade::new(2.0, crate::fx::transition("Smooth")));
         let mut out = vec![0.0f32; BLOCK * 2];
         for _ in 0..(44100 * 3 / BLOCK) {
             m.render(&mut out, &viz);

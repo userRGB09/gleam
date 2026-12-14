@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 const ORT_VERSION: &str = "1.31.1";
-const MODEL_URL: &str = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx";
+const MODEL_URL: &str =
+    "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/Kim_Vocal_2.onnx";
 const MODEL_FILE: &str = "Kim_Vocal_2.onnx";
 const MODEL_BYTES: u64 = 66_759_214;
 
@@ -49,26 +50,39 @@ fn cache_dir() -> PathBuf {
 }
 
 /// The ONNX Runtime download for this computer, and the library inside it.
-fn ort_package() -> Option<(String, &'static str)> {
-    let base = format!("https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VERSION}/onnxruntime");
+pub(crate) fn ort_package() -> Option<(String, &'static str)> {
+    let base = format!(
+        "https://github.com/microsoft/onnxruntime/releases/download/v{ORT_VERSION}/onnxruntime"
+    );
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some((format!("{base}-osx-arm64-{ORT_VERSION}.tgz"), "libonnxruntime.dylib"))
+        Some((
+            format!("{base}-osx-arm64-{ORT_VERSION}.tgz"),
+            "libonnxruntime.dylib",
+        ))
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some((format!("{base}-linux-x64-{ORT_VERSION}.tgz"), "libonnxruntime.so"))
+        Some((
+            format!("{base}-linux-x64-{ORT_VERSION}.tgz"),
+            "libonnxruntime.so",
+        ))
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        Some((format!("{base}-win-x64-{ORT_VERSION}.zip"), "onnxruntime.dll"))
+        Some((
+            format!("{base}-win-x64-{ORT_VERSION}.zip"),
+            "onnxruntime.dll",
+        ))
     } else {
         None
     }
 }
 
-fn lib_path() -> Option<PathBuf> {
+pub(crate) fn lib_path() -> Option<PathBuf> {
     let (_, name) = ort_package()?;
     Some(dir().join("runtime").join(name))
 }
 
 fn model_path() -> PathBuf {
-    std::env::var("GLEAM_SING_MODEL").map(PathBuf::from).unwrap_or_else(|_| dir().join(MODEL_FILE))
+    std::env::var("GLEAM_SING_MODEL")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| dir().join(MODEL_FILE))
 }
 
 pub fn engine_name() -> &'static str {
@@ -81,7 +95,10 @@ pub fn engine_name() -> &'static str {
 
 pub fn info() -> SingInfo {
     let supported = ort_package().is_some() || std::env::var("GLEAM_ORT_LIB").is_ok();
-    let lib_ok = std::env::var("GLEAM_ORT_LIB").map(|p| Path::new(&p).exists()).unwrap_or(false) || lib_path().is_some_and(|p| p.exists());
+    let lib_ok = std::env::var("GLEAM_ORT_LIB")
+        .map(|p| Path::new(&p).exists())
+        .unwrap_or(false)
+        || lib_path().is_some_and(|p| p.exists());
     let installed = supported && lib_ok && model_path().exists();
     SingInfo {
         supported,
@@ -104,7 +121,9 @@ pub fn install(net: &crate::online::Net, progress: &dyn Fn(u64, u64)) -> Result<
     let total = MODEL_BYTES + 12_000_000;
     let lib = dir().join("runtime").join(libname);
     if !lib.exists() {
-        let data = net.bytes(&url).map_err(|e| format!("couldn't download ONNX Runtime: {e}"))?;
+        let data = net
+            .bytes(&url)
+            .map_err(|e| format!("couldn't download ONNX Runtime: {e}"))?;
         progress(12_000_000, total);
         std::fs::create_dir_all(lib.parent().unwrap()).map_err(|e| e.to_string())?;
         extract_library(&data, url.ends_with(".zip"), &lib)?;
@@ -119,10 +138,20 @@ pub fn install(net: &crate::online::Net, progress: &dyn Fn(u64, u64)) -> Result<
     Ok(())
 }
 
-fn download_to(_net: &crate::online::Net, url: &str, to: &Path, progress: &dyn Fn(u64)) -> Result<(), String> {
+fn download_to(
+    _net: &crate::online::Net,
+    url: &str,
+    to: &Path,
+    progress: &dyn Fn(u64),
+) -> Result<(), String> {
     use std::io::{Read, Write};
-    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(20)).build();
-    let r = agent.get(url).call().map_err(|e| format!("couldn't download the vocal model: {e}"))?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(20))
+        .build();
+    let r = agent
+        .get(url)
+        .call()
+        .map_err(|e| format!("couldn't download the vocal model: {e}"))?;
     let mut rd = r.into_reader();
     let mut f = std::fs::File::create(to).map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; 1 << 16];
@@ -140,13 +169,15 @@ fn download_to(_net: &crate::online::Net, url: &str, to: &Path, progress: &dyn F
 }
 
 /// Pulls the main runtime library out of the release archive.
-fn extract_library(data: &[u8], zip: bool, to: &Path) -> Result<(), String> {
+pub(crate) fn extract_library(data: &[u8], zip: bool, to: &Path) -> Result<(), String> {
     let want = |name: &str| {
         let base = name.rsplit('/').next().unwrap_or("");
         name.contains("/lib/")
             && (base == "onnxruntime.dll"
                 || base.starts_with("libonnxruntime.so.") && base.matches('.').count() == 4
-                || base.starts_with("libonnxruntime.") && base.ends_with(".dylib") && base.matches('.').count() == 4)
+                || base.starts_with("libonnxruntime.")
+                    && base.ends_with(".dylib")
+                    && base.matches('.').count() == 4)
     };
     if zip {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| e.to_string())?;
@@ -162,7 +193,11 @@ fn extract_library(data: &[u8], zip: bool, to: &Path) -> Result<(), String> {
         let mut t = tar::Archive::new(flate2::read::GzDecoder::new(data));
         for e in t.entries().map_err(|e| e.to_string())? {
             let mut e = e.map_err(|e| e.to_string())?;
-            let name = e.path().map_err(|e| e.to_string())?.to_string_lossy().into_owned();
+            let name = e
+                .path()
+                .map_err(|e| e.to_string())?
+                .to_string_lossy()
+                .into_owned();
             if want(&name) && e.header().entry_type().is_file() {
                 e.unpack(to).map_err(|e| e.to_string())?;
                 return Ok(());
@@ -179,17 +214,24 @@ pub struct Separator {
     _env: ort::environment::Environment,
 }
 
-static ORT_LOADED: AtomicBool = AtomicBool::new(false);
+pub(crate) static ORT_LOADED: AtomicBool = AtomicBool::new(false);
 
 impl Separator {
     pub fn load() -> Result<Separator, String> {
-        let lib = std::env::var("GLEAM_ORT_LIB").map(PathBuf::from).ok().or_else(lib_path).ok_or("not supported here")?;
+        let lib = std::env::var("GLEAM_ORT_LIB")
+            .map(PathBuf::from)
+            .ok()
+            .or_else(lib_path)
+            .ok_or("not supported here")?;
         let builder = if ORT_LOADED.swap(true, Ordering::SeqCst) {
             ort::init()
         } else {
             ort::init_from(&lib).map_err(|e| format!("couldn't load ONNX Runtime: {e}"))?
         };
-        let env = builder.with_name("gleam-sing").build().map_err(|e| e.to_string())?;
+        let env = builder
+            .with_name("gleam-sing")
+            .build()
+            .map_err(|e| e.to_string())?;
         let mut b = ort::session::Session::builder(&env).map_err(|e| e.to_string())?;
         if cfg!(target_os = "macos") {
             use ort::ep::coreml::{ComputeUnits, ModelFormat};
@@ -198,18 +240,34 @@ impl Separator {
                 .with_model_format(ModelFormat::MLProgram)
                 .with_static_input_shapes(true)
                 .build();
-            b = b.with_execution_providers([ep]).map_err(|e| e.to_string())?;
+            b = b
+                .with_execution_providers([ep])
+                .map_err(|e| e.to_string())?;
         }
-        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
+        let threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .saturating_sub(1)
+            .max(1);
         b = b.with_intra_threads(threads).map_err(|e| e.to_string())?;
-        let session = b.commit_from_file(model_path()).map_err(|e| format!("couldn't open the vocal model: {e}"))?;
+        let session = b
+            .commit_from_file(model_path())
+            .map_err(|e| format!("couldn't open the vocal model: {e}"))?;
         Ok(Separator { session, _env: env })
     }
 
     /// Separates the vocals from a stereo mix (interleaved, 44.1 kHz).
-    pub fn vocals(&mut self, mix: &[f32], progress: &dyn Fn(f32), cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    pub fn vocals(
+        &mut self,
+        mix: &[f32],
+        progress: &dyn Fn(f32),
+        cancel: &AtomicBool,
+    ) -> Result<Vec<f32>, String> {
         let n = mix.len() / 2;
-        let chans: [Vec<f32>; 2] = [mix.iter().step_by(2).copied().collect(), mix.iter().skip(1).step_by(2).copied().collect()];
+        let chans: [Vec<f32>; 2] = [
+            mix.iter().step_by(2).copied().collect(),
+            mix.iter().skip(1).step_by(2).copied().collect(),
+        ];
         // keep the level in range for the model, and put it back after
         let peak = mix.iter().fold(0.0f32, |m, v| m.max(v.abs())).max(1e-6);
         let gain = if peak > 0.9 { 0.9 / peak } else { 1.0 };
@@ -221,9 +279,15 @@ impl Separator {
         let total = n + pad;
         let padded = |c: usize, i: usize| -> f32 {
             // [trim zeros][mix][pad zeros]
-            if i < trim || i - trim >= n { 0.0 } else { chans[c][i - trim] * gain }
+            if i < trim || i - trim >= n {
+                0.0
+            } else {
+                chans[c][i - trim] * gain
+            }
         };
-        let win: Vec<f32> = (0..N_FFT).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos()).collect();
+        let win: Vec<f32> = (0..N_FFT)
+            .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / N_FFT as f32).cos())
+            .collect();
         let mut planner = FftPlanner::<f32>::new();
         let fwd = planner.plan_fft_forward(N_FFT);
         let inv = planner.plan_fft_inverse(N_FFT);
@@ -254,7 +318,10 @@ impl Separator {
                         if j as usize >= chunk {
                             j = 2 * (chunk as isize - 1) - j;
                         }
-                        buf[i] = Complex::new(seg[j.clamp(0, chunk as isize - 1) as usize] * win[i], 0.0);
+                        buf[i] = Complex::new(
+                            seg[j.clamp(0, chunk as isize - 1) as usize] * win[i],
+                            0.0,
+                        );
                     }
                     fwd.process(&mut buf);
                     for f in 0..DIM_F {
@@ -263,9 +330,16 @@ impl Separator {
                     }
                 }
             }
-            let tensor = ort::value::TensorRef::from_array_view(([1usize, 4, DIM_F, DIM_T], &*input)).map_err(|e| e.to_string())?;
-            let outputs = self.session.run(ort::inputs![tensor]).map_err(|e| format!("the vocal model failed: {e}"))?;
-            let (_, y) = outputs[0].try_extract_tensor::<f32>().map_err(|e| e.to_string())?;
+            let tensor =
+                ort::value::TensorRef::from_array_view(([1usize, 4, DIM_F, DIM_T], &*input))
+                    .map_err(|e| e.to_string())?;
+            let outputs = self
+                .session
+                .run(ort::inputs![tensor])
+                .map_err(|e| format!("the vocal model failed: {e}"))?;
+            let (_, y) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| e.to_string())?;
             // inverse STFT of the vocal spectrum, overlap-add
             for c in 0..2 {
                 let mut acc = vec![0.0f32; N_FFT + HOP * (DIM_T - 1)];
@@ -319,11 +393,18 @@ fn cache_key(path: &str) -> String {
 /// Separated vocals from the cache (stereo, 44.1 kHz), if made before.
 pub fn cached(path: &str) -> Option<Vec<f32>> {
     let raw = std::fs::read(cache_dir().join(cache_key(path) + ".pcm")).ok()?;
-    Some(raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0).collect())
+    Some(
+        raw.chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32767.0)
+            .collect(),
+    )
 }
 
 fn store(path: &str, vocals: &[f32]) {
-    let bytes: Vec<u8> = vocals.iter().flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()).collect();
+    let bytes: Vec<u8> = vocals
+        .iter()
+        .flat_map(|v| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes())
+        .collect();
     let _ = std::fs::write(cache_dir().join(cache_key(path) + ".pcm"), bytes);
     // keep the cache under 4 GB: oldest first out
     let mut files: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(cache_dir())
@@ -410,7 +491,10 @@ pub struct Worker {
 
 impl Worker {
     /// `deliver(id, vocals at the file's own rate)` hands vocals to the player.
-    pub fn start(deliver: Arc<dyn Fn(i64, Arc<Vec<f32>>) + Send + Sync>, report: Arc<dyn Fn(JobStatus) + Send + Sync>) -> Worker {
+    pub fn start(
+        deliver: Arc<dyn Fn(i64, Arc<Vec<f32>>) + Send + Sync>,
+        report: Arc<dyn Fn(JobStatus) + Send + Sync>,
+    ) -> Worker {
         let (tx, rx) = std::sync::mpsc::channel::<(i64, String)>();
         let cancel = Arc::new(AtomicBool::new(false));
         let c2 = cancel.clone();

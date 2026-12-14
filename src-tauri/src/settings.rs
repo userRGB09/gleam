@@ -35,6 +35,14 @@ pub struct Settings {
     pub dj_voice: String,
     /// how much the DJ talks: "often", "sometimes" or "never"
     pub dj_talk: String,
+    /// Encore DJ host: "encore", "nova", "sage" or "static"
+    pub dj_host: String,
+    /// effects on the music and on the DJ's voice
+    pub song_fx: crate::fx::FxSettings,
+    pub voice_fx: crate::fx::FxSettings,
+    /// the look: Classic White, SunMetal, or a custom theme
+    pub theme: serde_json::Value,
+    pub custom_themes: Vec<serde_json::Value>,
 }
 
 pub const VERSION: u32 = 2;
@@ -68,6 +76,11 @@ impl Default for Settings {
             show_lyrics: true,
             dj_voice: String::new(),
             dj_talk: "sometimes".into(),
+            dj_host: "encore".into(),
+            song_fx: Default::default(),
+            voice_fx: crate::fx::preset("Announcer"),
+            theme: serde_json::Value::Null,
+            custom_themes: Vec::new(),
             skin: "classic".into(),
             visualizer: "bars".into(),
             volume: 0.8,

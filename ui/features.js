@@ -8,7 +8,7 @@ const CREDITS = "Info from MusicBrainz · Artwork from Cover Art Archive · Soun
 const plural = (n, one, many) => `${n.toLocaleString()} ${n === 1 ? one : many || one + "s"}`;
 
 // ------------------------------------------------------------ menu
-function showMenu(x, y, ids) {
+function showMenu(x, y, ids, opts = {}) {
   const m = $("ctx");
   const one = ids.length === 1;
   const items = [
@@ -17,6 +17,9 @@ function showMenu(x, y, ids) {
     ["Analyze for Encore DJ", "", () => startDj(ids)],
     null,
     ["Play", "", () => playIds(ids, 0)],
+    ["Add to Playlist…", "", () => addToPlaylist(ids)],
+    ["New Playlist from Selection…", "", () => openPlaylistDialog(null, ids)],
+    opts.playlist && !(PL.view && PL.view.smart) ? [one ? "Remove from Playlist" : `Remove ${ids.length} Songs from Playlist`, "", () => removeFromPlaylist(opts.playlist, ids)] : null,
     one ? [`Show in ${FOLDER_APP}`, "", () => invoke("reveal", { id: ids[0] })] : null,
     null,
     [one ? "Move to Trash…" : `Move ${ids.length} Songs to Trash…`, "", () => trashAsk(ids)],

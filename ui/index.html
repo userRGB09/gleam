@@ -73,10 +73,11 @@
       <button class="src on" data-src="music">Music</button>
       <button class="src" data-src="dupes">Duplicates</button>
       <button class="src" data-src="review" id="src-review" hidden>Needs Review <span class="badge" id="review-count"></span></button>
-      <div class="h">PLAYLISTS</div>
+      <div class="h h-row">PLAYLISTS <button class="h-add" id="pl-new" title="New playlist" aria-label="New playlist">+</button></div>
       <button class="src" data-src="recent">Recently Added</button>
       <button class="src" data-src="top">Top Rated</button>
       <button class="src" data-src="played">Most Played</button>
+      <div id="pl-list"></div>
       <div class="h">DEVICES</div>
       <button class="src" data-src="sync">Encore</button>
       <div class="grow"></div>
@@ -151,18 +152,37 @@
                 <button class="pill-btn" id="np-lyrics-btn" aria-pressed="true">Lyrics</button>
                 <button class="pill-btn" id="np-sing-btn" aria-pressed="false">Sing</button>
                 <button class="pill-btn" id="np-full-btn">Full Screen</button>
+                <button class="pill-btn" id="np-fx-btn" aria-pressed="false">Effects</button>
                 <button class="pill-btn dj-btn" id="np-dj-btn" aria-pressed="false">DJ</button>
               </div>
               <div class="dj-card" id="dj-card" hidden>
                 <div class="dj-head"><span class="dj-badge">ENCORE DJ</span><b id="dj-seg"></b></div>
                 <p class="dj-say" id="dj-say"></p>
-                <div class="dj-next muted small" id="dj-next"></div>
-                <div class="dj-actions">
-                  <button class="obtn" id="dj-switch">Switch It Up</button>
-                  <button class="sbtn" id="dj-stop">Stop DJ</button>
+                <div class="dj-upnext" id="dj-upnext" hidden>
+                  <div class="dj-un-text"><span class="dj-lbl">UP NEXT</span><b id="dj-next"></b><span id="dj-next-why"></span></div>
+                  <button class="dj-icon" id="dj-refine" title="Pick something else for Up Next" aria-label="Pick something else">↻</button>
                 </div>
-                <form class="dj-ask" id="dj-ask"><input id="dj-ask-text" placeholder="Ask the DJ: something chill, 90s, more like this…" autocomplete="off"><button class="sbtn" type="submit">Ask</button></form>
+                <div class="dj-steer" role="group" aria-label="Steer the DJ">
+                  <button data-steer="skip" title="Next song now">Skip ⏭</button>
+                  <button data-steer="not_this" title="Skip, and don't play this again this session">Not This</button>
+                  <button data-steer="less" title="Skip, and play less of this artist and genre">Less Like This</button>
+                  <button data-steer="more" title="Plan more like this next">More Like This</button>
+                </div>
+                <div class="dj-vibes"><button class="obtn" id="dj-switch">Switch It Up</button><div class="dj-pills" id="dj-pills"></div></div>
+                <form class="dj-ask" id="dj-ask"><input id="dj-ask-text" placeholder="Ask the DJ: something chill, 90s, more like this…" autocomplete="off">
+                  <button class="dj-mic" type="button" id="dj-mic" title="Ask out loud" aria-label="Ask out loud"><svg viewBox="0 0 24 24" width="14" height="14"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg></button>
+                  <button class="sbtn" type="submit">Ask</button></form>
+                <div class="dj-listen" id="dj-listen" hidden><div class="lvl"><i id="dj-lvl"></i></div><span id="dj-listen-text">Listening… click the mic again when you're done.</span></div>
+                <div class="dj-voice-get" id="dj-voice-get" hidden>
+                  <p class="small">Spoken requests are understood on this computer by a speech model (about 125 MB, downloaded once). Nothing you say leaves your computer.</p>
+                  <div class="dj-actions"><button class="sbtn" id="dj-voice-dl">Download</button><button class="sbtn" id="dj-voice-no">Not Now</button></div>
+                  <div class="meter" id="dj-voice-bar" hidden><i></i></div>
+                </div>
+                <details class="dj-hist" id="dj-hist"><summary>This session <span id="dj-hist-n"></span></summary><ol id="dj-hist-list"></ol></details>
+                <div class="dj-foot"><button class="dj-chip" id="dj-host" title="Change host">Encore</button>
+                  <button class="dj-chip" id="dj-talk" aria-pressed="true" title="Turn the host's commentary on or off">Commentary On</button><span class="grow"></span><button class="sbtn" id="dj-stop">Stop DJ</button></div>
               </div>
+              <div class="dj-hosts" id="dj-hosts" hidden></div>
               <div class="sing-panel" id="sing-panel" hidden>
                 <div class="sing-row"><span>Vocals</span><input type="range" id="sing-vocals" min="0" max="100" value="100" aria-label="Vocals"><b id="sing-vocals-v">100%</b></div>
                 <div class="sing-row"><span>Key</span><div class="stepper"><button id="sing-key-dn" aria-label="Key down">−</button><b id="sing-key-v">0</b><button id="sing-key-up" aria-label="Key up">+</button></div></div>
@@ -182,6 +202,7 @@
           </div>
           <div class="viz-bar">
             <div class="viz-pick" id="viz-pick" role="group" aria-label="Visualizer"></div>
+            <div class="milk-bar" id="milk-bar" hidden><button class="sbtn" id="milk-prev" aria-label="Previous preset">‹</button><span id="milk-name" class="milk-name"></span><button class="sbtn" id="milk-next" aria-label="Next preset">›</button><button class="sbtn" id="milk-auto" aria-pressed="true" title="Change presets every 25 seconds">Auto</button></div>
             <button class="sbtn" id="viz-more">More Visualizers…</button>
           </div>
           <div class="viz-wrap" id="viz-wrap"><canvas id="viz" class="viz"></canvas></div>
@@ -259,11 +280,14 @@
       <label class="field"><span>Crossfade between songs: <b id="set-xf-v">Off</b></span><input type="range" id="set-xf" min="0" max="12" step="1" value="0"></label>
       <label class="radio"><input type="checkbox" id="set-savelyr"> Save lyrics found while playing (as .lrc files next to the songs, for Sing on Encore)</label>
       <h3>Encore DJ</h3>
-      <label class="field"><span>DJ voice</span><select id="set-djvoice"><option value="">System voice</option></select></label>
+      <label class="field"><span>Host</span><select id="set-djhost"></select></label>
+      <label class="field"><span>DJ voice</span><select id="set-djvoice"><option value="">The host's voice</option></select></label>
       <label class="field"><span>How much the DJ talks</span><select id="set-djtalk"><option value="often">Often</option><option value="sometimes">Sometimes</option><option value="never">Never (just mix)</option></select></label>
       <h3>Look</h3>
       <label class="radio"><input type="radio" name="skin" value="classic"> Classic White</label>
       <label class="radio"><input type="radio" name="skin" value="sunmetal"> SunMetal</label>
+      <div class="theme-row"><button class="sbtn" id="set-theme-design">Design Your Own Theme…</button><button class="sbtn" id="set-theme-off">Use the Standard Look</button></div>
+      <p class="muted small">Make a personal SunMetal or a light glass theme: hue, brightness, contrast, sunrays or frosted glass, transparency, blur and glow.</p>
     </div>
     <div class="dlg-foot">
       <button class="sbtn" id="set-cancel">Cancel</button>
@@ -293,10 +317,79 @@
     <div class="dlg-head"><h2 id="gal-title">Visualizers</h2></div>
     <div class="dlg-body" id="gal-body"></div>
     <div class="dlg-foot">
-      <span class="credits muted small" style="margin-right:auto">Add-on visualizers run in a sandbox: they can draw, but can't touch your files or the internet.</span>
+      <span class="credits muted small" style="margin-right:auto">Add .gleamviz visualizers or MilkDrop .milk presets. They run in a sandbox: they can draw, but can't touch your files or the internet.</span>
       <button class="sbtn" id="gal-file">Add from File…</button>
       <button class="sbtn primary" id="gal-close">Done</button>
     </div>
+  </div>
+</div>
+<!-- new playlist / smart rules -->
+<div class="modal" id="pl-dlg" hidden>
+  <div class="dialog pl-dlg" role="dialog" aria-labelledby="pl-dlg-title">
+    <div class="dlg-head"><h2 id="pl-dlg-title">New Playlist</h2></div>
+    <div class="dlg-body">
+      <label class="field"><span>Name</span><input id="pl-name" placeholder="Untitled Playlist"></label>
+      <label class="radio"><input type="checkbox" id="pl-smart"> Smart playlist: fills itself from rules</label>
+      <div id="pl-rules" hidden>
+        <div class="field-row">
+          <label class="field"><span>Start from</span><select id="pl-tpl"><option value="">Blank</option></select></label>
+          <label class="field"><span>Songs must match</span><select id="pl-match"><option value="all">all rules</option><option value="any">any rule</option></select></label>
+        </div>
+        <div id="pl-rule-rows"></div>
+        <button class="sbtn" id="pl-rule-add">Add Rule</button>
+        <div class="field-row">
+          <label class="field"><span>Limit to (0 = no limit)</span><input id="pl-limit" type="number" min="0" value="0"></label>
+          <label class="field"><span>Order</span><select id="pl-order"><option value="">As found</option><option value="random">Random</option><option value="plays">Most played</option><option value="rating">Highest rated</option><option value="added">Recently added</option><option value="artist">Artist</option><option value="title">Title</option></select></label>
+        </div>
+      </div>
+    </div>
+    <div class="dlg-foot"><button class="sbtn" id="pl-cancel">Cancel</button><button class="sbtn primary" id="pl-ok">Create</button></div>
+  </div>
+</div>
+<!-- add to playlist -->
+<div class="modal" id="pl-pick" hidden>
+  <div class="dialog small-dlg" role="dialog" aria-labelledby="pl-pick-title">
+    <div class="dlg-body"><h2 id="pl-pick-title">Add to Playlist</h2><div id="pl-pick-list" class="pick-list"></div></div>
+    <div class="dlg-foot"><button class="sbtn" id="pl-pick-new">New Playlist…</button><button class="sbtn" id="pl-pick-cancel">Cancel</button></div>
+  </div>
+</div>
+<!-- Theme designer (a side panel, so the app behind it is the preview) -->
+<aside class="td" id="td" hidden aria-label="Theme designer">
+  <div class="td-head"><h2>Theme Designer</h2><span class="muted small">Changes show live behind this panel.</span></div>
+  <div class="td-body">
+    <label class="field"><span>Name</span><input id="td-name" maxlength="40"></label>
+    <div class="td-label">Start from</div>
+    <div class="td-presets" id="td-presets"></div>
+    <div class="td-row"><span class="td-label">Base</span><div class="seg" id="td-base"><button data-v="dark">Dark (SunMetal)</button><button data-v="light">Light (Aero)</button></div></div>
+    <div class="td-row"><span class="td-label">Effect</span><div class="seg" id="td-style"><button data-v="sunrays">Sunrays</button><button data-v="glass">Frosted Glass</button><button data-v="plain">Plain</button></div></div>
+    <div id="td-controls" class="td-controls"></div>
+    <label class="radio" id="td-desktop-row"><input type="checkbox" id="td-desktop"> See the desktop through the window (real glass)</label>
+  </div>
+  <div class="td-foot"><button class="sbtn" id="td-reset">Reset</button><button class="sbtn" id="td-delete" hidden>Delete</button><span class="grow"></span><button class="sbtn" id="td-cancel">Cancel</button><button class="sbtn primary" id="td-use">Save &amp; Use</button></div>
+</aside>
+<!-- Effects -->
+<div class="modal" id="fx" hidden>
+  <div class="dialog fx-dlg" role="dialog" aria-labelledby="fx-title">
+    <div class="dlg-head fx-head"><h2 id="fx-title">Effects</h2>
+      <div class="seg" id="fx-tabs"><button data-t="song" class="on">Music</button><button data-t="voice">DJ Voice</button></div>
+      <span class="grow"></span><label class="fx-power"><input type="checkbox" id="fx-on"> <span id="fx-on-l">On</span></label></div>
+    <div class="fx-body">
+      <div class="fx-presets" id="fx-presets"></div>
+      <div class="fx-grid" id="fx-grid"></div>
+    </div>
+    <div class="dlg-foot"><span class="muted small" id="fx-note" style="margin-right:auto"></span><button class="sbtn" id="fx-try" hidden>Try the Voice</button><button class="sbtn" id="fx-reset">Reset</button><button class="sbtn primary" id="fx-done">Done</button></div>
+  </div>
+</div>
+<!-- Mix editor -->
+<div class="modal" id="mix" hidden>
+  <div class="dialog mix-dlg" role="dialog" aria-labelledby="mix-title">
+    <div class="dlg-head mix-head"><h2 id="mix-title">Mix</h2><span class="muted" id="mix-sub"></span>
+      <span class="grow"></span><button class="sbtn" id="mix-reorder">Smart Reorder</button><button class="sbtn" id="mix-play">Play Mix</button></div>
+    <div class="mix-body">
+      <div class="mix-pairs" id="mix-pairs"></div>
+      <div class="mix-edit" id="mix-edit"></div>
+    </div>
+    <div class="dlg-foot"><span class="muted small" style="margin-right:auto">Blends are beatmatched while they play, then each song goes back to its own tempo. Keys are shown, never changed.</span><button class="sbtn primary" id="mix-close">Done</button></div>
   </div>
 </div>
 <!-- right-click menu -->
@@ -327,5 +420,8 @@
 <script src="app.js"></script>
 <script src="features.js"></script>
 <script src="nowplaying.js"></script>
+<script src="playlists.js"></script>
+<script src="effects.js"></script>
+<script src="theme.js"></script>
 </body>
 </html>

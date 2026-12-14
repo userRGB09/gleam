@@ -2,20 +2,25 @@
 
 mod art;
 pub mod db;
+mod decode;
+pub mod dj;
+pub mod djsession;
 pub mod dupes;
 mod encore;
+pub mod fx;
 pub mod getinfo;
 pub mod library;
 pub mod lyrics;
-mod vizplug;
-mod decode;
-pub mod dj;
+pub mod mic;
+pub mod mixplan;
 pub mod online;
-pub mod sing;
-pub mod djsession;
 pub mod player;
+pub mod playlists;
 mod settings;
+pub mod sing;
+pub mod stt;
 mod viz;
+mod vizplug;
 
 use parking_lot::Mutex;
 use player::{Cmd, Player, QueueItem};
@@ -119,7 +124,11 @@ fn save_settings(app: AppHandle, st: State<AppState>, settings: Settings) -> R<(
     let folders_changed = st.settings.lock().folders != settings.folders;
     settings.save().map_err(err)?;
     st.dj.set_voice(&settings.dj_voice, &settings.dj_talk);
+    st.dj.set_talk(&settings.dj_talk);
+    st.dj.set_host(&settings.dj_host);
+    st.dj.set_voice_fx(settings.voice_fx.clone());
     st.player.send(Cmd::Crossfade(settings.crossfade));
+    st.player.send(Cmd::SongFx(settings.song_fx.clone()));
     *st.settings.lock() = settings;
     if folders_changed {
         restart_watcher(&app);
@@ -160,7 +169,11 @@ fn add_music(app: AppHandle, st: State<AppState>, paths: Vec<String>) -> R<usize
     }
     let mut added = 0;
     for p in &paths {
-        let dir = if p.is_dir() { p.clone() } else { p.parent().map(|d| d.to_path_buf()).unwrap_or_default() };
+        let dir = if p.is_dir() {
+            p.clone()
+        } else {
+            p.parent().map(|d| d.to_path_buf()).unwrap_or_default()
+        };
         let d = dir.to_string_lossy().into_owned();
         if !d.is_empty() && !s.folders.iter().any(|f| d.starts_with(f.as_str())) {
             s.folders.push(d);
@@ -182,9 +195,14 @@ fn set_rating(st: State<AppState>, id: i64, stars: i64) -> R<()> {
 #[tauri::command]
 // async: runs off the main thread, so reading covers never stalls the window
 async fn artwork(st: State<'_, AppState>, id: i64, size: u32) -> R<Option<String>> {
-    let Some(t) = db::get_track(&st.db.lock(), id) else { return Ok(None) };
+    let Some(t) = db::get_track(&st.db.lock(), id) else {
+        return Ok(None);
+    };
     // songs from the same folder and album share one picture
-    let dir = std::path::Path::new(&t.path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = std::path::Path::new(&t.path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let key = (format!("{}\u{1}{}", dir, t.album), size);
     if let Some(v) = st.art_cache.lock().get(&key) {
         return Ok(v.clone());
@@ -207,7 +225,12 @@ async fn play(st: State<'_, AppState>, ids: Vec<i64>, start: usize) -> R<()> {
     let items: Vec<QueueItem> = ids
         .iter()
         .filter_map(|id| db::get_track(&db, *id))
-        .map(|t| QueueItem { id: t.id, path: t.path, duration: t.duration, mix: None })
+        .map(|t| QueueItem {
+            id: t.id,
+            path: t.path,
+            duration: t.duration,
+            mix: None,
+        })
         .collect();
     drop(db);
     if items.is_empty() {
@@ -280,9 +303,18 @@ async fn track_info(st: State<'_, AppState>, id: i64) -> R<TrackDetails> {
         Err(_) => (read_lyrics_tag(p), false),
     };
     Ok(TrackDetails {
-        file: p.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-        folder: p.parent().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(),
-        key_name: analysis.as_ref().map(|a| dj::key_name(&a.key)).unwrap_or_default(),
+        file: p
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        folder: p
+            .parent()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        key_name: analysis
+            .as_ref()
+            .map(|a| dj::key_name(&a.key))
+            .unwrap_or_default(),
         analysis,
         lyrics,
         timed_lyrics: timed,
@@ -296,13 +328,23 @@ fn read_lyrics_tag(p: &std::path::Path) -> String {
     lofty::probe::Probe::open(p)
         .and_then(|x| x.read())
         .ok()
-        .and_then(|f| f.primary_tag().or_else(|| f.first_tag()).and_then(|t| t.get_string(&lofty::tag::ItemKey::Lyrics).map(|s| s.to_string())))
+        .and_then(|f| {
+            f.primary_tag().or_else(|| f.first_tag()).and_then(|t| {
+                t.get_string(&lofty::tag::ItemKey::Lyrics)
+                    .map(|s| s.to_string())
+            })
+        })
         .unwrap_or_default()
 }
 
 /// Saves changes typed into the Get Info window.
 #[tauri::command]
-async fn save_track_info(app: AppHandle, st: State<'_, AppState>, id: i64, tags: getinfo::Tags) -> R<db::Track> {
+async fn save_track_info(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    id: i64,
+    tags: getinfo::Tags,
+) -> R<db::Track> {
     let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
     let p = std::path::Path::new(&t.path);
     getinfo::write_tags(p, Some(&tags), None, None, None, None)?;
@@ -318,14 +360,27 @@ fn acoustid_user_key(st: &AppState) -> String {
 
 /// Looks songs up online and proposes new info (nothing is written yet).
 #[tauri::command]
-async fn lookup_songs(st: State<'_, AppState>, ids: Vec<i64>, release_id: Option<String>) -> R<getinfo::Proposal> {
+async fn lookup_songs(
+    st: State<'_, AppState>,
+    ids: Vec<i64>,
+    release_id: Option<String>,
+) -> R<getinfo::Proposal> {
     let tracks = db::tracks_by_ids(&st.db.lock(), &ids);
     let fps = db::fingerprints(&st.db.lock());
     let net = st.net.clone();
     let covers = st.covers.clone();
     let user_key = acoustid_user_key(&st);
     let prop = tauri::async_runtime::spawn_blocking(move || {
-        getinfo::lookup(&net, getinfo::LookupInput { tracks, release_id, acoustid_user_key: &user_key, fingerprints: fps }, &covers)
+        getinfo::lookup(
+            &net,
+            getinfo::LookupInput {
+                tracks,
+                release_id,
+                acoustid_user_key: &user_key,
+                fingerprints: fps,
+            },
+            &covers,
+        )
     })
     .await
     .map_err(err)??;
@@ -337,13 +392,31 @@ async fn lookup_songs(st: State<'_, AppState>, ids: Vec<i64>, release_id: Option
 
 /// Writes an approved lookup into the files.
 #[tauri::command]
-async fn apply_lookup(app: AppHandle, st: State<'_, AppState>, release_id: String, rows: Vec<getinfo::Row>, opts: getinfo::ApplyOptions) -> R<getinfo::ApplyReport> {
-    let rel = st.releases.lock().get(&release_id).cloned().ok_or("look the album up again first")?;
-    let cover = st.covers.lock().get(&release_id).cloned().filter(|c| !c.is_empty());
+async fn apply_lookup(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    release_id: String,
+    rows: Vec<getinfo::Row>,
+    opts: getinfo::ApplyOptions,
+) -> R<getinfo::ApplyReport> {
+    let rel = st
+        .releases
+        .lock()
+        .get(&release_id)
+        .cloned()
+        .ok_or("look the album up again first")?;
+    let cover = st
+        .covers
+        .lock()
+        .get(&release_id)
+        .cloned()
+        .filter(|c| !c.is_empty());
     let (net, db) = (st.net.clone(), st.db.clone());
-    let rep = tauri::async_runtime::spawn_blocking(move || getinfo::apply(&net, &db, &rows, &rel, cover.as_deref(), &opts))
-        .await
-        .map_err(err)?;
+    let rep = tauri::async_runtime::spawn_blocking(move || {
+        getinfo::apply(&net, &db, &rows, &rel, cover.as_deref(), &opts)
+    })
+    .await
+    .map_err(err)?;
     st.art_cache.lock().clear();
     let _ = app.emit("library-changed", ());
     Ok(rep)
@@ -351,12 +424,20 @@ async fn apply_lookup(app: AppHandle, st: State<'_, AppState>, release_id: Strin
 
 /// Albums with gaps (no cover, year, genre or album name), grouped.
 fn albums_missing_info(tracks: &[db::Track]) -> Vec<Vec<db::Track>> {
-    let want = db::MISSING_ALBUM | db::MISSING_YEAR | db::MISSING_GENRE | db::MISSING_ART | db::MISSING_ARTIST;
+    let want = db::MISSING_ALBUM
+        | db::MISSING_YEAR
+        | db::MISSING_GENRE
+        | db::MISSING_ART
+        | db::MISSING_ARTIST;
     let mut groups: Vec<((String, String), Vec<db::Track>)> = Vec::new();
     let mut index: HashMap<(String, String), usize> = HashMap::new();
     for t in tracks {
         let key = (
-            if t.album_artist.is_empty() { t.artist.to_lowercase() } else { t.album_artist.to_lowercase() },
+            if t.album_artist.is_empty() {
+                t.artist.to_lowercase()
+            } else {
+                t.album_artist.to_lowercase()
+            },
             t.album.to_lowercase(),
         );
         let i = *index.entry(key.clone()).or_insert_with(|| {
@@ -365,7 +446,11 @@ fn albums_missing_info(tracks: &[db::Track]) -> Vec<Vec<db::Track>> {
         });
         groups[i].1.push(t.clone());
     }
-    groups.into_iter().map(|g| g.1).filter(|g| g.iter().any(|t| t.missing & want != 0)).collect()
+    groups
+        .into_iter()
+        .map(|g| g.1)
+        .filter(|g| g.iter().any(|t| t.missing & want != 0))
+        .collect()
 }
 
 /// Looks up every album with missing info. Sure matches are written
@@ -380,7 +465,13 @@ fn fix_missing_start(app: AppHandle, st: State<AppState>) -> R<usize> {
     let tracks = db::all_tracks(&st.db.lock()).map_err(err)?;
     let albums = albums_missing_info(&tracks);
     let total = albums.len();
-    let (net, db, covers, releases, jobs) = (st.net.clone(), st.db.clone(), st.covers.clone(), st.releases.clone(), st.jobs.clone());
+    let (net, db, covers, releases, jobs) = (
+        st.net.clone(),
+        st.db.clone(),
+        st.covers.clone(),
+        st.releases.clone(),
+        st.jobs.clone(),
+    );
     let user_key = acoustid_user_key(&st);
     std::thread::spawn(move || {
         let mut fixed = 0usize;
@@ -392,13 +483,30 @@ fn fix_missing_start(app: AppHandle, st: State<AppState>) -> R<usize> {
             let _ = app.emit("fix-progress", serde_json::json!({ "done": i, "total": total, "fixed": fixed, "review": jobs.review.lock().len(), "current": name }));
             let ids: Vec<i64> = album.iter().map(|t| t.id).collect();
             let fps = db::fingerprints(&db.lock());
-            let res = getinfo::lookup(&net, getinfo::LookupInput { tracks: album.clone(), release_id: None, acoustid_user_key: &user_key, fingerprints: fps }, &covers);
+            let res = getinfo::lookup(
+                &net,
+                getinfo::LookupInput {
+                    tracks: album.clone(),
+                    release_id: None,
+                    acoustid_user_key: &user_key,
+                    fingerprints: fps,
+                },
+                &covers,
+            );
             match res {
                 Ok(p) if p.confident => {
                     let rel = p.release.clone().unwrap_or_default();
                     releases.lock().insert(rel.id.clone(), rel.clone());
-                    let cover = covers.lock().get(&rel.id).cloned().filter(|c| !c.is_empty());
-                    let opts = getinfo::ApplyOptions { info: true, artwork: true, lyrics: true };
+                    let cover = covers
+                        .lock()
+                        .get(&rel.id)
+                        .cloned()
+                        .filter(|c| !c.is_empty());
+                    let opts = getinfo::ApplyOptions {
+                        info: true,
+                        artwork: true,
+                        lyrics: true,
+                    };
                     getinfo::apply(&net, &db, &p.rows, &rel, cover.as_deref(), &opts);
                     fixed += 1;
                     if fixed % 5 == 0 {
@@ -409,9 +517,18 @@ fn fix_missing_start(app: AppHandle, st: State<AppState>) -> R<usize> {
                     ids,
                     album: album[0].album.clone(),
                     artist: album[0].artist.clone(),
-                    message: if p.message.is_empty() { "Not sure which album this is.".into() } else { p.message },
+                    message: if p.message.is_empty() {
+                        "Not sure which album this is.".into()
+                    } else {
+                        p.message
+                    },
                 }),
-                Err(e) => jobs.review.lock().push(ReviewItem { ids, album: album[0].album.clone(), artist: album[0].artist.clone(), message: e }),
+                Err(e) => jobs.review.lock().push(ReviewItem {
+                    ids,
+                    album: album[0].album.clone(),
+                    artist: album[0].artist.clone(),
+                    message: e,
+                }),
             }
         }
         jobs.fix.store(false, Ordering::SeqCst);
@@ -451,7 +568,9 @@ fn online_status(st: State<AppState>) -> OnlineStatus {
 async fn find_duplicates(st: State<'_, AppState>) -> R<Vec<dupes::DupeGroup>> {
     let tracks = db::all_tracks(&st.db.lock()).map_err(err)?;
     let fps = db::fingerprints(&st.db.lock());
-    tauri::async_runtime::spawn_blocking(move || dupes::find(&tracks, &fps)).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || dupes::find(&tracks, &fps))
+        .await
+        .map_err(err)
 }
 
 #[derive(serde::Serialize)]
@@ -463,8 +582,13 @@ struct TrashReport {
 /// Moves songs to the Trash and takes them out of the library.
 #[tauri::command]
 async fn trash_tracks(app: AppHandle, st: State<'_, AppState>, ids: Vec<i64>) -> R<TrashReport> {
-    let paths: Vec<String> = db::tracks_by_ids(&st.db.lock(), &ids).into_iter().map(|t| t.path).collect();
-    let (ok, failed) = tauri::async_runtime::spawn_blocking(move || dupes::trash_files(&paths)).await.map_err(err)?;
+    let paths: Vec<String> = db::tracks_by_ids(&st.db.lock(), &ids)
+        .into_iter()
+        .map(|t| t.path)
+        .collect();
+    let (ok, failed) = tauri::async_runtime::spawn_blocking(move || dupes::trash_files(&paths))
+        .await
+        .map_err(err)?;
     {
         let c = st.db.lock();
         for p in &ok {
@@ -472,7 +596,10 @@ async fn trash_tracks(app: AppHandle, st: State<'_, AppState>, ids: Vec<i64>) ->
         }
     }
     let _ = app.emit("library-changed", ());
-    Ok(TrashReport { trashed: ok.len(), failed })
+    Ok(TrashReport {
+        trashed: ok.len(),
+        failed,
+    })
 }
 
 // ---------------------------------------------------------------- DJ prep
@@ -490,17 +617,33 @@ fn dj_analyze(app: AppHandle, st: State<AppState>, ids: Option<Vec<i64>>) -> R<u
     };
     let todo: Vec<db::Track> = {
         let c = st.db.lock();
-        all.into_iter().filter(|t| db::get_analysis(&c, &t.path, (t.duration * 1000.0) as i64).is_none()).collect()
+        all.into_iter()
+            .filter(|t| db::get_analysis(&c, &t.path, (t.duration * 1000.0) as i64).is_none())
+            .collect()
     };
     let total = todo.len();
     let queue = Arc::new(Mutex::new(todo));
     let done = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).saturating_sub(1).max(1);
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .saturating_sub(1)
+        .max(1);
     let (db, jobs) = (st.db.clone(), st.jobs.clone());
     let running = Arc::new(std::sync::atomic::AtomicUsize::new(workers));
-    let _ = app.emit("dj-progress", serde_json::json!({ "done": 0, "total": total, "current": "" }));
+    let _ = app.emit(
+        "dj-progress",
+        serde_json::json!({ "done": 0, "total": total, "current": "" }),
+    );
     for _ in 0..workers {
-        let (queue, done, db, jobs, app, running) = (queue.clone(), done.clone(), db.clone(), jobs.clone(), app.clone(), running.clone());
+        let (queue, done, db, jobs, app, running) = (
+            queue.clone(),
+            done.clone(),
+            db.clone(),
+            jobs.clone(),
+            app.clone(),
+            running.clone(),
+        );
         std::thread::spawn(move || {
             loop {
                 if jobs.dj_stop.load(Ordering::SeqCst) {
@@ -533,7 +676,9 @@ fn dj_stop(st: State<AppState>) {
 /// wait on a privacy prompt, and the window must stay usable meanwhile.
 #[tauri::command]
 async fn encore_devices() -> R<Vec<encore::Device>> {
-    tauri::async_runtime::spawn_blocking(encore::devices).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(encore::devices)
+        .await
+        .map_err(err)
 }
 
 /// Writes DJ analysis for every song on an Encore iPod.
@@ -552,15 +697,21 @@ fn encore_prepare(app: AppHandle, st: State<AppState>, root: String) -> R<()> {
             &library,
             &db,
             &move |done, total, cur| {
-                let _ = a2.emit("encore-progress", serde_json::json!({ "done": done, "total": total, "current": cur }));
+                let _ = a2.emit(
+                    "encore-progress",
+                    serde_json::json!({ "done": done, "total": total, "current": cur }),
+                );
             },
             &jobs.encore_stop,
         );
         jobs.encore.store(false, Ordering::SeqCst);
-        let _ = app.emit("encore-done", match res {
-            Ok(r) => serde_json::json!({ "ok": true, "report": r }),
-            Err(e) => serde_json::json!({ "ok": false, "error": e }),
-        });
+        let _ = app.emit(
+            "encore-done",
+            match res {
+                Ok(r) => serde_json::json!({ "ok": true, "report": r }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            },
+        );
     });
     Ok(())
 }
@@ -578,9 +729,13 @@ fn reveal(st: State<AppState>, id: i64) -> R<()> {
     #[cfg(target_os = "macos")]
     let r = std::process::Command::new("open").arg("-R").arg(p).spawn();
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+    let r = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", p.display()))
+        .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(p.parent().unwrap_or(p)).spawn();
+    let r = std::process::Command::new("xdg-open")
+        .arg(p.parent().unwrap_or(p))
+        .spawn();
     r.map(|_| ()).map_err(err)
 }
 
@@ -603,15 +758,23 @@ fn request_sing(st: &AppState, id: i64) {
 
 #[tauri::command]
 fn set_sing(st: State<AppState>, sing: player::SingSettings) {
+    // Encore DJ keeps every song in its own key and at its own tempo (it
+    // only beatmatches during a blend), so key and speed stay put in DJ mode
+    let dj = st.dj.active();
     let s = player::SingSettings {
         vocals: sing.vocals.clamp(0.0, 1.0),
-        key: sing.key.clamp(-6.0, 6.0).round(),
-        speed: sing.speed.clamp(0.5, 1.5),
+        key: if dj {
+            0.0
+        } else {
+            sing.key.clamp(-6.0, 6.0).round()
+        },
+        speed: if dj { 1.0 } else { sing.speed.clamp(0.5, 1.5) },
     };
     *st.sing_settings.lock() = s;
     st.player.send(Cmd::Sing(s));
     if s.vocals < 0.999 {
-        if let Some(id) = st.player.status.lock().track_id {
+        let playing = st.player.status.lock().track_id;
+        if let Some(id) = playing {
             request_sing(&st, id);
         }
     }
@@ -629,15 +792,22 @@ fn sing_install(app: AppHandle, st: State<AppState>) {
     std::thread::spawn(move || {
         let a2 = app.clone();
         let res = sing::install(&net, &move |done, total| {
-            let _ = a2.emit("sing-install", serde_json::json!({ "done": done, "total": total }));
+            let _ = a2.emit(
+                "sing-install",
+                serde_json::json!({ "done": done, "total": total }),
+            );
         });
-        let _ = app.emit("sing-install", match res {
-            Ok(()) => serde_json::json!({ "finished": true }),
-            Err(e) => serde_json::json!({ "finished": true, "error": e }),
-        });
+        let _ = app.emit(
+            "sing-install",
+            match res {
+                Ok(()) => serde_json::json!({ "finished": true }),
+                Err(e) => serde_json::json!({ "finished": true, "error": e }),
+            },
+        );
         let st = app.state::<AppState>();
         if st.sing_settings.lock().vocals < 0.999 {
-            if let Some(id) = st.player.status.lock().track_id {
+            let playing = st.player.status.lock().track_id;
+            if let Some(id) = playing {
                 request_sing(&st, id);
             }
         }
@@ -654,7 +824,16 @@ fn set_crossfade(st: State<AppState>, secs: f32) {
 #[tauri::command]
 async fn dj_start(app: AppHandle, st: State<'_, AppState>) -> R<djsession::DjState> {
     let (dj, db, player) = (st.dj.clone(), st.db.clone(), st.player.clone());
-    tauri::async_runtime::spawn_blocking(move || dj.start(&db, &player)).await.map_err(err)??;
+    // no key change or tempo change while the DJ plays
+    {
+        let mut s = st.sing_settings.lock();
+        s.key = 0.0;
+        s.speed = 1.0;
+        st.player.send(Cmd::Sing(*s));
+    }
+    tauri::async_runtime::spawn_blocking(move || dj.start(&db, &player))
+        .await
+        .map_err(err)??;
     let s = st.dj.state.lock().clone();
     let _ = app.emit("dj-state", s.clone());
     Ok(s)
@@ -672,10 +851,12 @@ async fn dj_switch(app: AppHandle, st: State<'_, AppState>, text: Option<String>
     let (dj, db, player) = (st.dj.clone(), st.db.clone(), st.player.clone());
     let current = st.player.status.lock().track_id;
     let line = tauri::async_runtime::spawn_blocking(move || {
-        let req = text.filter(|t| !t.trim().is_empty()).map(|t| {
-            let tracks = db::all_tracks(&db.lock()).unwrap_or_default();
-            djsession::parse_request(&t, &tracks, current)
-        });
+        let req = text
+            .filter(|t| !t.trim().is_empty() && !t.to_lowercase().contains("surprise"))
+            .map(|t| {
+                let tracks = db::all_tracks(&db.lock()).unwrap_or_default();
+                djsession::parse_request(&t, &tracks, current)
+            });
         dj.switch(&db, &player, current, req)
     })
     .await
@@ -689,9 +870,533 @@ fn dj_state(st: State<AppState>) -> djsession::DjState {
     st.dj.state.lock().clone()
 }
 
+/// Steering: skip, not this, less like this, more like this, refine Up Next,
+/// or replay a song from the session.
+#[tauri::command]
+async fn dj_steer(
+    app: AppHandle,
+    st: State<'_, AppState>,
+    action: String,
+    target: Option<i64>,
+) -> R<String> {
+    let (dj, db, player) = (st.dj.clone(), st.db.clone(), st.player.clone());
+    let current = st.player.status.lock().track_id;
+    let msg = tauri::async_runtime::spawn_blocking(move || {
+        dj.steer(&db, &player, current, &action, target)
+    })
+    .await
+    .map_err(err)??;
+    let _ = app.emit("dj-state", st.dj.state.lock().clone());
+    Ok(msg)
+}
+
+#[tauri::command]
+fn dj_suggestions(st: State<AppState>) -> Vec<String> {
+    let tracks = db::all_tracks(&st.db.lock()).unwrap_or_default();
+    let cur = st
+        .player
+        .status
+        .lock()
+        .track_id
+        .and_then(|id| tracks.iter().find(|t| t.id == id).cloned());
+    djsession::suggestions(&tracks, cur.as_ref())
+}
+
+#[tauri::command]
+fn dj_hosts() -> Vec<djsession::Host> {
+    djsession::HOSTS.to_vec()
+}
+
+/// Pick a host (and its voice effect), or turn commentary on/off; saved.
+#[tauri::command]
+fn dj_set(
+    app: AppHandle,
+    st: State<AppState>,
+    host: Option<String>,
+    talk: Option<String>,
+) -> R<Settings> {
+    let mut s = st.settings.lock().clone();
+    if let Some(h) = host {
+        let h = djsession::host(&h);
+        s.dj_host = h.id.to_string();
+        s.dj_voice = String::new();
+        s.voice_fx = fx::preset(h.fx);
+        st.dj.set_host(h.id);
+        st.dj.set_voice("", &s.dj_talk);
+        st.dj.set_voice_fx(s.voice_fx.clone());
+    }
+    if let Some(t) = talk {
+        s.dj_talk = t;
+        st.dj.set_talk(&s.dj_talk);
+    }
+    s.save().map_err(err)?;
+    *st.settings.lock() = s.clone();
+    let _ = app.emit("dj-state", st.dj.state.lock().clone());
+    Ok(s)
+}
+
+// ---------------------------------------------------- voice requests
+
+#[tauri::command]
+fn voice_info() -> stt::SttInfo {
+    stt::info()
+}
+
+/// Downloads the speech model (once), with "voice-install" progress events.
+#[tauri::command]
+fn voice_install(app: AppHandle, st: State<AppState>) {
+    let net = st.net.clone();
+    std::thread::spawn(move || {
+        let a2 = app.clone();
+        let res = stt::install(&net, &move |done, total| {
+            let _ = a2.emit(
+                "voice-install",
+                serde_json::json!({ "done": done, "total": total }),
+            );
+        });
+        let _ = app.emit(
+            "voice-install",
+            match res {
+                Ok(()) => serde_json::json!({ "finished": true }),
+                Err(e) => serde_json::json!({ "finished": true, "error": e }),
+            },
+        );
+    });
+}
+
+#[tauri::command]
+async fn voice_listen() -> R<()> {
+    tauri::async_runtime::spawn_blocking(mic::start)
+        .await
+        .map_err(err)?
+}
+
+#[tauri::command]
+fn voice_level() -> (f32, f32) {
+    mic::level()
+}
+
+/// Stops listening and returns what was said (empty if nothing).
+#[tauri::command]
+async fn voice_stop(cancel: Option<bool>) -> R<String> {
+    if cancel.unwrap_or(false) {
+        mic::cancel();
+        return Ok(String::new());
+    }
+    tauri::async_runtime::spawn_blocking(|| {
+        let audio = mic::stop();
+        if audio.len() < (stt::RATE as usize) / 3 {
+            return Ok(String::new());
+        }
+        stt::recognize(&audio)
+    })
+    .await
+    .map_err(err)?
+}
+
+// ------------------------------------------------------------ desktop glass
+
+/// See-through window glass: macOS vibrancy, Windows 11 Mica (or Acrylic).
+/// Returns false where the system can't do it (Linux), and the theme then
+/// keeps its glass inside the window.
+#[tauri::command]
+fn set_window_glass(app: AppHandle, on: bool, dark: bool) -> bool {
+    use window_vibrancy::*;
+    let Some(w) = app.get_webview_window("main") else {
+        return false;
+    };
+    if cfg!(target_os = "macos") {
+        let _ = clear_vibrancy(&w);
+        if !on {
+            return true;
+        }
+        let m = if dark {
+            NSVisualEffectMaterial::HudWindow
+        } else {
+            NSVisualEffectMaterial::Sidebar
+        };
+        apply_vibrancy(&w, m, Some(NSVisualEffectState::Active), None).is_ok()
+    } else if cfg!(target_os = "windows") {
+        let _ = clear_mica(&w);
+        let _ = clear_acrylic(&w);
+        if !on {
+            return true;
+        }
+        apply_mica(&w, Some(dark)).is_ok()
+            || apply_acrylic(
+                &w,
+                Some(if dark {
+                    (18, 18, 18, 140)
+                } else {
+                    (240, 240, 240, 140)
+                }),
+            )
+            .is_ok()
+    } else {
+        let _ = (w, on, dark);
+        false
+    }
+}
+
+#[tauri::command]
+fn window_glass_supported() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
 #[tauri::command]
 async fn dj_voices() -> R<Vec<String>> {
-    tauri::async_runtime::spawn_blocking(djsession::voices).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(djsession::voices)
+        .await
+        .map_err(err)
+}
+
+// ------------------------------------------------------------ playlists
+
+fn lib_snapshot(st: &AppState) -> (Vec<db::Track>, HashMap<String, db::Analysis>) {
+    let c = st.db.lock();
+    let tracks = db::all_tracks(&c).unwrap_or_default();
+    let an = playlists::get_analysis_map(&c, &tracks);
+    (tracks, an)
+}
+
+#[tauri::command]
+async fn playlists_list(st: State<'_, AppState>) -> R<Vec<playlists::Playlist>> {
+    let (t, a) = lib_snapshot(&st);
+    Ok(playlists::list(&st.db.lock(), &t, &a))
+}
+
+#[tauri::command]
+fn playlist_templates() -> Vec<(String, playlists::Rules)> {
+    playlists::templates()
+}
+
+#[tauri::command]
+fn playlist_create(
+    app: AppHandle,
+    st: State<AppState>,
+    name: String,
+    smart: Option<playlists::Rules>,
+    ids: Option<Vec<i64>>,
+) -> R<i64> {
+    let c = st.db.lock();
+    let id = playlists::create(
+        &c,
+        &name,
+        if smart.is_some() { "smart" } else { "normal" },
+        smart.as_ref(),
+    )
+    .map_err(err)?;
+    if let Some(ids) = ids {
+        playlists::add(&c, id, &ids, None).map_err(err)?;
+    }
+    let _ = app.emit("playlists-changed", id);
+    Ok(id)
+}
+
+#[tauri::command]
+fn playlist_rename(app: AppHandle, st: State<AppState>, id: i64, name: String) -> R<()> {
+    playlists::rename(&st.db.lock(), id, &name).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[tauri::command]
+fn playlist_set_rules(
+    app: AppHandle,
+    st: State<AppState>,
+    id: i64,
+    rules: playlists::Rules,
+) -> R<()> {
+    playlists::set_rules(&st.db.lock(), id, &rules).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[tauri::command]
+fn playlist_delete(app: AppHandle, st: State<AppState>, id: i64) -> R<()> {
+    playlists::delete(&st.db.lock(), id).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+struct PlaylistView {
+    id: i64,
+    name: String,
+    smart: bool,
+    rules: Option<playlists::Rules>,
+    items: Vec<PlaylistRow>,
+}
+
+#[derive(serde::Serialize)]
+struct PlaylistRow {
+    pos: usize,
+    track_id: i64,
+    mix: mixplan::PairSetting,
+    /// the planned transition into this song (where, how long, tempo)
+    plan: Option<player::MixPlan>,
+    analysis: Option<db::Analysis>,
+}
+
+#[tauri::command]
+async fn playlist_get(st: State<'_, AppState>, id: i64) -> R<PlaylistView> {
+    let (tracks, an) = lib_snapshot(&st);
+    let c = st.db.lock();
+    let ids = playlists::track_ids(&c, id, &tracks, &an);
+    let all = playlists::list(&c, &tracks, &an);
+    let meta = all
+        .iter()
+        .find(|p| p.id == id)
+        .ok_or("playlist not found")?;
+    let saved = playlists::items(&c, id);
+    let queue = playlists::mix_queue(&c, id, &tracks, &an);
+    let items = ids
+        .iter()
+        .enumerate()
+        .map(|(pos, tid)| PlaylistRow {
+            pos,
+            track_id: *tid,
+            mix: if meta.kind == "smart" {
+                Default::default()
+            } else {
+                saved.get(pos).map(|i| i.mix.clone()).unwrap_or_default()
+            },
+            plan: queue.get(pos).and_then(|q| q.mix.clone()),
+            analysis: tracks
+                .iter()
+                .find(|t| t.id == *tid)
+                .and_then(|t| an.get(&t.path).cloned()),
+        })
+        .collect();
+    Ok(PlaylistView {
+        id,
+        name: meta.name.clone(),
+        smart: meta.kind == "smart",
+        rules: meta.rules.clone(),
+        items,
+    })
+}
+
+#[tauri::command]
+fn playlist_add(
+    app: AppHandle,
+    st: State<AppState>,
+    id: i64,
+    ids: Vec<i64>,
+    at: Option<usize>,
+) -> R<()> {
+    playlists::add(&st.db.lock(), id, &ids, at).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[tauri::command]
+fn playlist_remove(app: AppHandle, st: State<AppState>, id: i64, positions: Vec<usize>) -> R<()> {
+    playlists::remove(&st.db.lock(), id, &positions).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[tauri::command]
+fn playlist_move(
+    app: AppHandle,
+    st: State<AppState>,
+    id: i64,
+    positions: Vec<usize>,
+    to: usize,
+) -> R<()> {
+    playlists::reorder(&st.db.lock(), id, &positions, to).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+#[tauri::command]
+fn playlist_set_mix(
+    app: AppHandle,
+    st: State<AppState>,
+    id: i64,
+    pos: usize,
+    mix: mixplan::PairSetting,
+) -> R<()> {
+    playlists::set_mix(&st.db.lock(), id, pos, &mix).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(())
+}
+
+/// Smart Reorder: arranges the playlist so tempo and key flow from song
+/// to song (songs are analysed first if they haven't been).
+#[tauri::command]
+async fn playlist_smart_reorder(app: AppHandle, st: State<'_, AppState>, id: i64) -> R<usize> {
+    let (tracks, mut an) = lib_snapshot(&st);
+    let ids = playlists::track_ids(&st.db.lock(), id, &tracks, &an);
+    let db = st.db.clone();
+    let todo: Vec<db::Track> = ids
+        .iter()
+        .filter_map(|i| tracks.iter().find(|t| t.id == *i))
+        .filter(|t| !an.contains_key(&t.path))
+        .cloned()
+        .collect();
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        let mut got = Vec::new();
+        for t in todo {
+            if let Ok((a, fp)) = dj::analyze_file(std::path::Path::new(&t.path)) {
+                let bytes: Vec<u8> = fp.iter().flat_map(|w| w.to_le_bytes()).collect();
+                let _ = db::put_analysis(&db.lock(), &t.path, &a, Some(&bytes));
+                got.push((t.path.clone(), a));
+            }
+        }
+        got
+    })
+    .await
+    .map_err(err)?;
+    an.extend(found);
+    let items: Vec<(i64, Option<db::Analysis>)> = ids
+        .iter()
+        .map(|i| {
+            (
+                *i,
+                tracks
+                    .iter()
+                    .find(|t| t.id == *i)
+                    .and_then(|t| an.get(&t.path).cloned()),
+            )
+        })
+        .collect();
+    let order = mixplan::smart_order(&items);
+    playlists::set_order(&st.db.lock(), id, &order).map_err(err)?;
+    let _ = app.emit("playlists-changed", id);
+    Ok(order.len())
+}
+
+/// Plays a playlist, mixed (with its transitions) or straight.
+#[tauri::command]
+async fn playlist_play(st: State<'_, AppState>, id: i64, start: usize, mix: bool) -> R<()> {
+    let (tracks, an) = lib_snapshot(&st);
+    let mut q = playlists::mix_queue(&st.db.lock(), id, &tracks, &an);
+    if !mix {
+        for it in &mut q {
+            it.mix = None;
+        }
+    }
+    if q.is_empty() {
+        return Err("this playlist is empty".into());
+    }
+    st.dj.stop();
+    st.player.send(Cmd::SetQueue(q, start));
+    Ok(())
+}
+
+/// Plays one transition of a playlist, from a few seconds before it.
+#[tauri::command]
+async fn playlist_preview(
+    st: State<'_, AppState>,
+    id: i64,
+    pos: usize,
+    mix: Option<mixplan::PairSetting>,
+) -> R<()> {
+    let (tracks, an) = lib_snapshot(&st);
+    let ids = playlists::track_ids(&st.db.lock(), id, &tracks, &an);
+    if pos == 0 || pos >= ids.len() {
+        return Err("pick a transition between two songs".into());
+    }
+    let find = |tid: i64| {
+        tracks
+            .iter()
+            .find(|t| t.id == tid)
+            .cloned()
+            .ok_or("song not found")
+    };
+    let (a, b) = (find(ids[pos - 1])?, find(ids[pos])?);
+    let set = match mix {
+        Some(m) => m,
+        None => playlists::items(&st.db.lock(), id)
+            .get(pos)
+            .map(|i| i.mix.clone())
+            .unwrap_or_default(),
+    };
+    let plan = mixplan::plan(&a, an.get(&a.path), &b, an.get(&b.path), &set);
+    let qa = QueueItem {
+        id: a.id,
+        path: a.path.clone(),
+        duration: a.duration,
+        mix: None,
+    };
+    let qb = QueueItem {
+        id: b.id,
+        path: b.path.clone(),
+        duration: b.duration,
+        mix: Some(plan),
+    };
+    st.player.send(Cmd::Preview(qa, qb, 6.0));
+    Ok(())
+}
+
+#[tauri::command]
+async fn waveform(
+    st: State<'_, AppState>,
+    id: i64,
+    from: f64,
+    to: f64,
+    points: usize,
+) -> R<dj::Waveform> {
+    let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        dj::waveform(std::path::Path::new(&t.path), from, to, points)
+    })
+    .await
+    .map_err(err)?
+}
+
+// ------------------------------------------------------------ effects
+
+#[derive(serde::Serialize)]
+struct FxLists {
+    song: Vec<&'static str>,
+    voice: Vec<&'static str>,
+    transitions: Vec<&'static str>,
+}
+
+#[tauri::command]
+fn fx_lists() -> FxLists {
+    FxLists {
+        song: fx::SONG_PRESETS.to_vec(),
+        voice: fx::VOICE_PRESETS.to_vec(),
+        transitions: fx::TRANSITIONS.to_vec(),
+    }
+}
+
+#[tauri::command]
+fn fx_preset(name: String) -> fx::FxSettings {
+    fx::preset(&name)
+}
+
+#[tauri::command]
+fn transition_preset(name: String) -> fx::Transition {
+    fx::transition(&name)
+}
+
+/// Live effect changes (saved with the settings separately).
+#[tauri::command]
+fn set_song_fx(st: State<AppState>, fx: fx::FxSettings) {
+    st.player.send(Cmd::SongFx(fx.clone()));
+    st.settings.lock().song_fx = fx;
+    let _ = st.settings.lock().save();
+}
+
+#[tauri::command]
+fn set_voice_fx(st: State<AppState>, fx: fx::FxSettings) {
+    st.dj.set_voice_fx(fx.clone());
+    st.settings.lock().voice_fx = fx;
+    let _ = st.settings.lock().save();
+}
+
+/// Says a line in the DJ's voice with its effects, to try them out.
+#[tauri::command]
+async fn dj_say(st: State<'_, AppState>, text: String) -> R<()> {
+    let (dj, player) = (st.dj.clone(), st.player.clone());
+    tauri::async_runtime::spawn_blocking(move || dj.say(&player, &text))
+        .await
+        .map_err(err)
 }
 
 // ------------------------------------------------------------- lyrics
@@ -702,7 +1407,9 @@ async fn lyrics_for(st: State<'_, AppState>, id: i64, fetch: bool) -> R<lyrics::
     let t = db::get_track(&st.db.lock(), id).ok_or("song not found")?;
     let net = st.net.clone();
     let save = st.settings.lock().save_lyrics;
-    tauri::async_runtime::spawn_blocking(move || lyrics::for_track(&net, &t, fetch, save)).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || lyrics::for_track(&net, &t, fetch, save))
+        .await
+        .map_err(err)
 }
 
 // --------------------------------------------------------- visualizers
@@ -720,20 +1427,46 @@ fn viz_plugin_code(id: String) -> R<String> {
 #[tauri::command]
 async fn viz_gallery(st: State<'_, AppState>) -> R<Vec<vizplug::GalleryItem>> {
     let net = st.net.clone();
-    tauri::async_runtime::spawn_blocking(move || vizplug::gallery(&net)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || vizplug::gallery(&net))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
 async fn viz_install_url(st: State<'_, AppState>, url: String) -> R<vizplug::VizPlugin> {
     let net = st.net.clone();
-    tauri::async_runtime::spawn_blocking(move || vizplug::download(&net, &url)).await.map_err(err)?
+    tauri::async_runtime::spawn_blocking(move || vizplug::download(&net, &url))
+        .await
+        .map_err(err)?
 }
 
 #[tauri::command]
 fn viz_install_file(path: String) -> R<vizplug::VizPlugin> {
-    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let name = std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let name = std::path::Path::new(&path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if path.to_lowercase().ends_with(".milk") || vizplug::is_milk(&text) {
+        return vizplug::install_milk(&name, &text);
+    }
     vizplug::install(&vizplug::parse(&text, &name)?)
+}
+
+#[tauri::command]
+fn milk_presets() -> Vec<String> {
+    vizplug::milk_presets()
+}
+
+#[tauri::command]
+fn milk_preset(name: String) -> R<String> {
+    vizplug::milk_text(&name).ok_or_else(|| "preset not found".into())
+}
+
+#[tauri::command]
+fn milk_remove(name: String) {
+    vizplug::milk_remove(&name);
 }
 
 #[tauri::command]
@@ -765,8 +1498,28 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            // automated UI tests only: runs a script file in the window each
+            // time it changes (off unless GLEAM_TEST_SCRIPT is set)
+            if let Ok(script) = std::env::var("GLEAM_TEST_SCRIPT") {
+                let h = app.handle().clone();
+                std::thread::spawn(move || {
+                    let mut last = None;
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                        let m = std::fs::metadata(&script).and_then(|m| m.modified()).ok();
+                        if m.is_some() && m != last {
+                            last = m;
+                            if let (Ok(code), Some(w)) = (std::fs::read_to_string(&script), h.get_webview_window("main")) {
+                                let _ = w.eval(&format!("(async()=>{{try{{{code}\n}}catch(e){{invoke('js_log',{{msg:'TEST ERR '+e}})}}}})()"));
+                            }
+                        }
+                    }
+                });
+            }
             let settings = Settings::load();
-            let db = Arc::new(Mutex::new(db::open()?));
+            let db = db::open()?;
+            playlists::init(&db)?;
+            let db = Arc::new(Mutex::new(db));
             let handle = app.handle().clone();
             let db2 = db.clone();
             let (etx, erx) = std::sync::mpsc::channel::<i64>();
@@ -787,7 +1540,11 @@ pub fn run() {
             let player_for_sing = player.clone();
             let dj = djsession::Dj::new();
             dj.set_voice(&settings.dj_voice, &settings.dj_talk);
+            dj.set_talk(&settings.dj_talk);
+            dj.set_host(&settings.dj_host);
+            dj.set_voice_fx(settings.voice_fx.clone());
             player.send(Cmd::Crossfade(settings.crossfade));
+            player.send(Cmd::SongFx(settings.song_fx.clone()));
             app.manage(AppState {
                 db,
                 settings: Mutex::new(settings),
@@ -841,7 +1598,13 @@ pub fn run() {
             dj_analyze, dj_stop, encore_devices, encore_prepare, encore_stop, reveal,
             lyrics_for, viz_plugins, viz_plugin_code, viz_gallery, viz_install_url, viz_install_file,
             viz_remove, set_sing, sing_info, sing_install, set_crossfade, dj_start, dj_end, dj_switch,
-            dj_state, dj_voices
+            dj_state, dj_voices, dj_steer, dj_suggestions, dj_hosts, dj_set,
+            set_window_glass, window_glass_supported, milk_presets, milk_preset, milk_remove,
+            voice_info, voice_install, voice_listen, voice_level, voice_stop,
+            fx_lists, fx_preset, transition_preset, set_song_fx, set_voice_fx, dj_say,
+            playlists_list, playlist_templates, playlist_create, playlist_rename, playlist_set_rules,
+            playlist_delete, playlist_get, playlist_add, playlist_remove, playlist_move, playlist_set_mix,
+            playlist_smart_reorder, playlist_play, playlist_preview, waveform
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gleam");

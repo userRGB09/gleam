@@ -2,7 +2,10 @@
 // full screen, synced lyrics and Sing.
 "use strict";
 
-const BUILTIN_VIZ = [["bars", "Bars"], ["wave", "Wave"], ["sunrays", "Sunrays"]];
+const BUILTIN_VIZ = [["bars", "Bars"], ["wave", "Wave"], ["sunrays", "Sunrays"], ["milkdrop", "MilkDrop"],
+  ["builtin:alchemy", "Alchemy"], ["builtin:bars-waves", "Bars & Waves"], ["builtin:ambience", "Ambience"], ["builtin:battery", "Battery"]];
+// visualizers drawn in a frame (add-ons, the built-in ones written as add-ons, MilkDrop)
+const framed = (v) => v.startsWith("plugin:") || v.startsWith("builtin:") || v === "milkdrop";
 const NP = { plugins: [], lyrics: null, lineIdx: -1, sing: { vocals: 1, key: 0, speed: 1 }, singOn: false, fsTimer: 0 };
 
 async function initNowPlaying() {
@@ -18,6 +21,7 @@ async function initNowPlaying() {
   $("gal-close").onclick = () => ($("gallery").hidden = true);
   $("gal-file").onclick = addVizFromFile;
   wireFullScreen();
+  wireMilk();
   wireSing();
   wireSingAi();
   wireDj();
@@ -92,18 +96,130 @@ __CODE__
 async function mountPlugin() {
   document.querySelectorAll(".viz-wrap iframe, .fs-stage iframe").forEach((f) => f.remove());
   NP.frame = null;
-  const plugin = S.viz.startsWith("plugin:");
+  const plugin = framed(S.viz);
   $("viz").style.visibility = plugin ? "hidden" : "visible";
   $("fs-canvas").style.visibility = plugin ? "hidden" : "visible";
+  $("milk-bar").hidden = S.viz !== "milkdrop";
   if (!plugin) return;
+  if (S.viz === "milkdrop") return mountMilk();
   let code;
-  try { code = await invoke("viz_plugin_code", { id: S.viz.slice(7) }); } catch (e) { setStatus(String(e)); return; }
+  try {
+    code = S.viz.startsWith("builtin:")
+      ? await fetch(`viz/${S.viz.slice(8)}.js`).then((r) => r.text())
+      : await invoke("viz_plugin_code", { id: S.viz.slice(7) });
+  } catch (e) { setStatus(String(e)); return; }
   const f = document.createElement("iframe");
   f.setAttribute("sandbox", "allow-scripts");
   f.setAttribute("title", "Visualizer");
   f.srcdoc = HOST.replace("__CODE__", () => code.replace(/<\/script/gi, "<\\/script"));
   ($("fs").hidden ? $("viz-wrap") : $("fs-stage")).appendChild(f);
   NP.frame = f;
+}
+
+// ---------- MilkDrop: butterchurn (WebGL 2) in a sandboxed frame. It needs
+// eval to compile presets, which the frame allows; it still has no network
+// and no access to Gleam.
+const MILK_HOST = `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#000}canvas{display:block;width:100%;height:100%}</style></head>
+<body><canvas id="c"></canvas><script>
+(function(){
+  var canvas=document.getElementById('c'), vis=null, frame=null, ac=null, builtin={};
+  var L=new Uint8Array(1024), R=new Uint8Array(1024), M=new Uint8Array(1024);
+  function say(m){ parent.postMessage(m,'*'); }
+  function size(){ var d=window.devicePixelRatio||1, w=innerWidth, h=innerHeight; canvas.width=Math.round(w*d); canvas.height=Math.round(h*d); if(vis) vis.setRendererSize(canvas.width, canvas.height); }
+  addEventListener('resize', size);
+  addEventListener('message', function(e){
+    var m=e.data||{};
+    try{
+      if(m.type==='libs'){
+        m.code.forEach(function(c){ (0,eval)(c); });
+        var bc=window.butterchurn && (window.butterchurn.default||window.butterchurn);
+        var gl=document.createElement('canvas').getContext('webgl2');
+        if(!bc || !gl){ say({type:'milk-error', message:'MilkDrop needs WebGL 2, which this computer’s graphics don’t offer.'}); return; }
+        ac=new (window.AudioContext||window.webkitAudioContext)();
+        size();
+        vis=bc.createVisualizer(ac, canvas, {width:canvas.width, height:canvas.height, pixelRatio:1, textureRatio:1});
+        builtin=(window.butterchurnPresetsMinimal && window.butterchurnPresetsMinimal.getPresets()) || {};
+        say({type:'milk-ready', builtin:Object.keys(builtin)});
+        requestAnimationFrame(loop);
+      } else if(m.type==='preset' && vis){
+        Promise.resolve(m.builtin ? builtin[m.builtin] : window.milkdropPresetConverter.convertPreset(m.milk)).then(function(p){
+          vis.loadPreset(p, m.blend==null?2.7:m.blend);
+          say({type:'milk-loaded', name:m.name});
+        }).catch(function(err){ say({type:'milk-error', message:String(err && err.message || err), name:m.name}); });
+      } else if(m.type==='frame'){ frame=m.frame; }
+    }catch(err){ say({type:'milk-error', message:String(err && err.message || err), name:m.name}); }
+  });
+  function loop(){
+    requestAnimationFrame(loop);
+    if(!vis) return;
+    var w=frame ? frame.wave : null;
+    for(var i=0;i<1024;i++){
+      var v=w ? w[Math.floor(i*w.length/1024)] : 0;
+      var b=Math.max(0, Math.min(255, Math.round(128+v*127)));
+      L[i]=b; R[i]=b; M[i]=b;
+    }
+    try{ vis.render({audioLevels:{timeByteArray:M, timeByteArrayL:L, timeByteArrayR:R}}); }catch(err){}
+  }
+  say({type:'milk-host'});
+})();
+<\/script></body></html>`;
+
+const MILK = { libs: null, list: [], i: 0, timer: 0, ready: false };
+async function milkLibs() {
+  if (!MILK.libs) MILK.libs = await Promise.all(["butterchurn.min.js", "butterchurnPresetsMinimal.min.js", "milkdrop-preset-converter.min.js"].map((f) => fetch("vendor/" + f).then((r) => r.text())));
+  return MILK.libs;
+}
+async function mountMilk() {
+  const f = document.createElement("iframe");
+  f.setAttribute("sandbox", "allow-scripts");
+  f.setAttribute("title", "MilkDrop");
+  MILK.ready = false;
+  f.srcdoc = MILK_HOST;
+  ($("fs").hidden ? $("viz-wrap") : $("fs-stage")).appendChild(f);
+  NP.frame = f;
+  MILK.own = await invoke("milk_presets").catch(() => []);
+  // the frame says when it's listening ("milk-host"); then it gets the libraries
+}
+function milkShow(name) { $("milk-name").textContent = name || ""; $("milk-name").title = name || ""; }
+async function milkLoad(i, blend) {
+  if (!MILK.ready || !NP.frame || !MILK.list.length) return;
+  MILK.i = (i + MILK.list.length) % MILK.list.length;
+  const it = MILK.list[MILK.i];
+  const msg = { type: "preset", name: it.name, blend };
+  if (it.own) msg.milk = await invoke("milk_preset", { name: it.name }).catch(() => "");
+  else msg.builtin = it.name;
+  NP.frame.contentWindow.postMessage(msg, "*");
+  milkShow(it.name);
+  clearTimeout(MILK.timer);
+  if (MILK.auto) MILK.timer = setTimeout(() => milkLoad(MILK.i + 1), 25000);
+}
+window.addEventListener("message", (e) => {
+  const m = e.data || {};
+  if (!NP.frame || e.source !== NP.frame.contentWindow) return;
+  if (m.type === "milk-host") {
+    const f = NP.frame;
+    milkLibs().then((libs) => { if (NP.frame === f) f.contentWindow.postMessage({ type: "libs", code: libs }, "*"); });
+  } else if (m.type === "milk-ready") {
+    MILK.ready = true;
+    MILK.list = [...(MILK.own || []).map((n) => ({ name: n, own: true })), ...m.builtin.map((n) => ({ name: n }))];
+    milkLoad(MILK.own && MILK.own.length && MILK.lastOwn ? 0 : Math.floor(Math.random() * MILK.list.length), 0);
+  } else if (m.type === "milk-error") {
+    setStatus(m.name ? `This MilkDrop preset didn't load (${m.message}). Skipping it.` : m.message);
+    if (m.name) setTimeout(() => milkLoad(MILK.i + 1, 0), 400);
+  }
+});
+MILK.auto = true;
+function wireMilk() {
+  $("milk-prev").onclick = () => milkLoad(MILK.i - 1);
+  $("milk-next").onclick = () => milkLoad(MILK.i + 1);
+  $("milk-auto").onclick = () => {
+    MILK.auto = !MILK.auto;
+    $("milk-auto").setAttribute("aria-pressed", MILK.auto);
+    clearTimeout(MILK.timer);
+    if (MILK.auto) MILK.timer = setTimeout(() => milkLoad(MILK.i + 1), 25000);
+  };
 }
 
 function feedPlugin(f, ts) {
@@ -131,8 +247,18 @@ async function openGallery() {
   const body = $("gal-body");
   const installed = NP.plugins.map((p) => `<div class="gal-item"><div><b>${esc(p.name)}</b><span class="muted">${esc([p.author, p.version && "v" + p.version].filter(Boolean).join(" · "))}${p.description ? " — " + esc(p.description) : ""}</span></div>
       <button class="sbtn" data-use="${esc(p.id)}">Use</button><button class="sbtn" data-rm="${esc(p.id)}">Remove</button></div>`).join("");
-  body.innerHTML = `<h3>Installed</h3>${installed || `<p class="muted">No add-on visualizers yet.</p>`}<h3>Get more</h3><div id="gal-list"><div class="busy"><div class="spin"></div>Loading the gallery…</div></div>`;
+  const milk = await invoke("milk_presets").catch(() => []);
+  const milkHtml = milk.map((n) => `<div class="gal-item"><div><b>${esc(n)}</b><span class="muted">MilkDrop preset</span></div><button class="sbtn" data-milk-rm="${esc(n)}">Remove</button></div>`).join("");
+  body.innerHTML = `<h3>Installed</h3>${installed || `<p class="muted">No add-on visualizers yet.</p>`}
+    <h3>MilkDrop presets</h3>${milkHtml || `<p class="muted">MilkDrop comes with ${29} presets. Add your own .milk files with Add from File; they join the MilkDrop rotation.</p>`}
+    <p class="muted small">About Windows Media Player visualizations: those are Windows-only programs (DLL plug-ins) that only run inside Windows Media Player, so Gleam can't load them. Alchemy, Bars &amp; Waves, Ambience and Battery are Gleam's own takes on those classics.</p>
+    <h3>Get more</h3><div id="gal-list"><div class="busy"><div class="spin"></div>Loading the gallery…</div></div>`;
   body.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => { setViz("plugin:" + b.dataset.use); $("gallery").hidden = true; }));
+  body.querySelectorAll("[data-milk-rm]").forEach((b) => (b.onclick = async () => {
+    await invoke("milk_remove", { name: b.dataset.milkRm });
+    if (S.viz === "milkdrop") mountPlugin();
+    openGallery();
+  }));
   body.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => {
     await invoke("viz_remove", { id: b.dataset.rm });
     if (S.viz === "plugin:" + b.dataset.rm) setViz("bars");
@@ -161,15 +287,21 @@ async function openGallery() {
 async function addVizFromFile() {
   let path;
   try {
-    path = await invoke("plugin:dialog|open", { options: { multiple: false, filters: [{ name: "Gleam visualizer", extensions: ["gleamviz", "js"] }] } });
+    path = await invoke("plugin:dialog|open", { options: { multiple: true, filters: [{ name: "Visualizers and MilkDrop presets", extensions: ["gleamviz", "js", "milk"] }] } });
   } catch (e) { return; }
   if (!path) return;
-  try {
-    const p = await invoke("viz_install_file", { path });
-    await refreshVizPicker();
-    setViz("plugin:" + p.id);
-    openGallery();
-  } catch (e) { setStatus(String(e)); }
+  const paths = Array.isArray(path) ? path : [path];
+  let last = null, milk = 0;
+  for (const one of paths) {
+    try {
+      const p = await invoke("viz_install_file", { path: one });
+      if (p.format === "milkdrop/1") { milk++; MILK.lastOwn = true; } else last = p;
+    } catch (e) { setStatus(`${one.split(/[\\/]/).pop()}: ${e}`); }
+  }
+  await refreshVizPicker();
+  if (milk) { setStatus(`Added ${plural(milk, "MilkDrop preset")}. They play in the MilkDrop visualizer.`); setViz("milkdrop"); }
+  else if (last) setViz("plugin:" + last.id);
+  openGallery();
 }
 
 // ------------------------------------------------------------ full screen
@@ -361,12 +493,66 @@ function drawDjCard(s) {
   DJ.state = s;
   $("np-dj-btn").setAttribute("aria-pressed", s.active);
   $("dj-card").hidden = !s.active;
+  if (!s.active) $("dj-hosts").hidden = true;
   $("np-kicker").textContent = s.active ? "ENCORE DJ" : "NOW PLAYING";
   $("dj-seg").textContent = s.segment || "";
-  $("dj-say").textContent = s.caption ? `“${s.caption}”` : "";
+  if (s.caption) $("dj-say").textContent = `“${s.caption}”`;
   const n = s.up_next != null ? S.byId.get(s.up_next) : null;
-  $("dj-next").textContent = n ? `Up next: ${n.title} — ${n.artist}` : "";
+  $("dj-upnext").hidden = !n;
+  $("dj-next").textContent = n ? `${n.title} — ${n.artist}` : "";
+  $("dj-next-why").textContent = s.up_next_why || "";
+  const host = (DJ.hosts || []).find((h) => h.id === s.host);
+  $("dj-host").textContent = host ? `Host: ${host.name}` : "Host";
+  $("dj-talk").setAttribute("aria-pressed", s.commentary !== false);
+  $("dj-talk").textContent = s.commentary !== false ? "Commentary On" : "Commentary Off";
+  const hist = s.history || [];
+  $("dj-hist-n").textContent = hist.length ? `(${hist.length})` : "";
+  $("dj-hist-list").innerHTML = hist.slice().reverse().map((h) => {
+    const t = S.byId.get(h.id);
+    if (!t) return "";
+    const playing = S.status && S.status.track_id === h.id;
+    return `<li><div><b>${esc(t.title)} <span>— ${esc(t.artist)}</span></b><span>${esc(h.block)}${h.why ? " · " + esc(h.why) : ""}${h.note ? ` · <em>${esc(h.note)}</em>` : ""}</span></div>${playing ? `<span>Playing</span>` : `<button data-replay="${h.id}">Play Next</button>`}</li>`;
+  }).join("");
+  $("dj-hist-list").querySelectorAll("[data-replay]").forEach((b) => (b.onclick = () => steer("replay", +b.dataset.replay)));
   $("fs-dj").textContent = s.active ? `Encore DJ · ${s.segment || ""}` : "";
+  lockSingForDj(s.active);
+}
+
+// Encore DJ plays every song in its own key and tempo; it only beatmatches
+// during a blend. Sing's vocal level still works; key and speed wait.
+function lockSingForDj(on) {
+  for (const id of ["sing-key-dn", "sing-key-up", "sing-speed"]) if ($(id)) $(id).disabled = on;
+  let note = $("sing-locked");
+  if (!note) {
+    note = document.createElement("div");
+    note.id = "sing-locked";
+    note.className = "sing-locked";
+    note.textContent = "Encore DJ keeps each song in its own key and tempo, so Key and Speed are off while it plays.";
+    $("sing-panel").insertBefore(note, $("sing-panel").children[1]);
+  }
+  note.hidden = !on;
+}
+
+async function drawPills() {
+  const pills = await invoke("dj_suggestions").catch(() => []);
+  $("dj-pills").innerHTML = pills.slice(0, 9).map((p) => `<button>${esc(p)}</button>`).join("");
+  $("dj-pills").querySelectorAll("button").forEach((b) => (b.onclick = () => askDj(b.textContent)));
+}
+
+async function askDj(text) {
+  $("dj-say").textContent = "On it…";
+  try {
+    const line = await invoke("dj_switch", { text });
+    if (line) $("dj-say").textContent = `“${line}”`;
+  } catch (err) { $("dj-say").textContent = String(err); }
+  drawPills();
+}
+
+async function steer(action, target) {
+  try {
+    const msg = await invoke("dj_steer", { action, target: target ?? null });
+    setStatus(msg);
+  } catch (e) { setStatus(String(e)); }
 }
 
 async function startDjSession() {
@@ -378,11 +564,58 @@ async function startDjSession() {
   invoke("dj_analyze", { ids: null }).catch(() => {});
   try {
     drawDjCard(await invoke("dj_start"));
+    drawPills();
   } catch (e) {
     $("dj-card").hidden = true;
     setStatus(String(e));
   }
   $("np-dj-btn").disabled = false;
+}
+
+function drawHosts() {
+  const cur = DJ.state.host || (S.settings || {}).dj_host || "encore";
+  $("dj-hosts").innerHTML = (DJ.hosts || []).map((h) => `<button data-host="${h.id}" class="${h.id === cur ? "on" : ""}"><b>${esc(h.name)}</b><span>${esc(h.blurb)}</span></button>`).join("");
+  $("dj-hosts").querySelectorAll("button").forEach((b) => (b.onclick = async () => {
+    S.settings = await invoke("dj_set", { host: b.dataset.host, talk: null });
+    drawHosts();
+    const h = DJ.hosts.find((x) => x.id === b.dataset.host);
+    invoke("dj_say", { text: `Hi, I'm ${h.name}. ${h.blurb}` }).catch(() => {});
+  }));
+}
+
+// ---------- spoken requests
+const VOICE = { on: false, timer: 0 };
+async function micClick() {
+  if (VOICE.on) return micStop();
+  const info = await invoke("voice_info").catch(() => null);
+  if (!info || !info.supported) { setStatus("Spoken requests aren't available on this kind of computer. Typing works."); return; }
+  if (!info.installed) { $("dj-voice-get").hidden = false; return; }
+  try { await invoke("voice_listen"); } catch (e) { setStatus(String(e)); return; }
+  VOICE.on = true;
+  $("dj-mic").classList.add("on");
+  $("dj-listen").hidden = false;
+  $("dj-listen-text").textContent = "Listening… click the mic again when you're done.";
+  const t0 = Date.now();
+  VOICE.timer = setInterval(async () => {
+    const [lvl, secs] = await invoke("voice_level").catch(() => [0, 0]);
+    $("dj-lvl").style.width = Math.min(100, lvl * 160) + "%";
+    if (secs >= 10 || Date.now() - t0 > 11000) micStop();
+  }, 90);
+}
+async function micStop() {
+  if (!VOICE.on) return;
+  VOICE.on = false;
+  clearInterval(VOICE.timer);
+  $("dj-mic").classList.remove("on");
+  $("dj-listen-text").textContent = "Understanding…";
+  let text = "";
+  try { text = await invoke("voice_stop", { cancel: false }); } catch (e) { setStatus(String(e)); }
+  $("dj-listen").hidden = true;
+  text = (text || "").replace(/^[\s"“]+|[\s".”!?]+$/g, "");
+  if (!text) { setStatus("I didn't catch that. Try again, a little closer to the mic."); return; }
+  $("dj-ask-text").value = text;
+  askDj(text);
+  setTimeout(() => ($("dj-ask-text").value = ""), 1500);
 }
 
 function wireDj() {
@@ -393,17 +626,44 @@ function wireDj() {
     $("dj-switch").disabled = true;
     try { await invoke("dj_switch", { text: null }); } catch (e) { setStatus(String(e)); }
     $("dj-switch").disabled = false;
+    drawPills();
   };
-  $("dj-ask").onsubmit = async (e) => {
+  $("dj-refine").onclick = () => steer("refine");
+  document.querySelectorAll("[data-steer]").forEach((b) => (b.onclick = () => steer(b.dataset.steer)));
+  $("dj-host").onclick = () => { $("dj-hosts").hidden = !$("dj-hosts").hidden; drawHosts(); };
+  $("dj-talk").onclick = async () => {
+    const on = DJ.state.commentary !== false;
+    S.settings = await invoke("dj_set", { host: null, talk: on ? "never" : "sometimes" });
+  };
+  $("dj-ask").onsubmit = (e) => {
     e.preventDefault();
     const text = $("dj-ask-text").value.trim();
     if (!text) return;
     $("dj-ask-text").value = "";
-    $("dj-say").textContent = "On it…";
-    try { await invoke("dj_switch", { text }); } catch (err) { $("dj-say").textContent = String(err); }
+    askDj(text);
   };
+  $("dj-mic").onclick = micClick;
+  $("dj-voice-no").onclick = () => ($("dj-voice-get").hidden = true);
+  $("dj-voice-dl").onclick = () => {
+    $("dj-voice-dl").disabled = true;
+    $("dj-voice-dl").textContent = "Downloading…";
+    $("dj-voice-bar").hidden = false;
+    invoke("voice_install");
+  };
+  listen("voice-install", (e) => {
+    const p = e.payload;
+    if (p.total) $("dj-voice-bar").querySelector("i").style.width = `${(p.done / p.total) * 100}%`;
+    if (p.finished) {
+      $("dj-voice-dl").disabled = false;
+      $("dj-voice-dl").textContent = "Download";
+      $("dj-voice-bar").hidden = true;
+      if (p.error) setStatus(`Couldn't download the speech model: ${p.error}`);
+      else { $("dj-voice-get").hidden = true; setStatus("Spoken requests are ready. Click the mic and ask."); }
+    }
+  });
   listen("dj-state", (e) => { drawDjCard(e.payload); setTimeout(renderQueue, 200); });
-  invoke("dj_state").then(drawDj).catch(() => {});
+  invoke("dj_hosts").then((h) => { DJ.hosts = h; drawDjCard(DJ.state); }).catch(() => {});
+  invoke("dj_state").then((s) => { drawDjCard(s); if (s.active) drawPills(); }).catch(() => {});
 }
 
 // ---------- AI vocals download (Sing)
@@ -436,7 +696,17 @@ function wireSingAi() {
 
 async function fillDjSettings() {
   const voices = await invoke("dj_voices").catch(() => []);
-  $("set-djvoice").innerHTML = `<option value="">System voice</option>` + voices.map((v) => `<option>${esc(v)}</option>`).join("");
+  $("set-djvoice").innerHTML = `<option value="">The host's voice</option>` + voices.map((v) => `<option>${esc(v)}</option>`).join("");
+  const hosts = DJ.hosts || (await invoke("dj_hosts").catch(() => []));
+  $("set-djhost").innerHTML = hosts.map((h) => `<option value="${h.id}">${esc(h.name)}: ${esc(h.blurb)}</option>`).join("");
+  $("set-djhost").value = draft.dj_host || "encore";
+  $("set-djhost").onchange = async (e) => {
+    draft.dj_host = e.target.value;
+    const h = hosts.find((x) => x.id === e.target.value);
+    if (h) draft.voice_fx = await invoke("fx_preset", { name: h.fx });
+    draft.dj_voice = "";
+    $("set-djvoice").value = "";
+  };
   $("set-djvoice").value = draft.dj_voice || "";
   $("set-djtalk").value = draft.dj_talk || "sometimes";
   $("set-djvoice").onchange = (e) => (draft.dj_voice = e.target.value);
