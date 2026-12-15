@@ -270,3 +270,62 @@ pub fn preview_mp3(src: &Path) -> Result<Vec<u8>, String> {
     let _ = std::fs::remove_file(&tmp);
     b
 }
+
+#[cfg(test)]
+mod seek_tests {
+    use super::*;
+    use rodio::Source;
+
+    /// Jumping to a time must land on exactly the sample that playing from
+    /// the start reaches (Sing and stems depend on it).
+    #[test]
+    fn seeking_is_exact() {
+        let dir = std::env::temp_dir().join("gleam-seek-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let src = dir.join("ramp.wav");
+        let rate = 44100;
+        let mut bad = false;
+        // a rising, wobbling tone: every sample differs from its neighbours' times
+        // filtered noise: no two stretches alike, so a wrong position shows
+        let mut seed = 12345u32;
+        let mut lp = 0.0f32;
+        let x: Vec<f32> = (0..rate * 8).flat_map(|_| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); let n = (seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5; lp = lp * 0.8 + n * 0.2; let v = lp * 1.5; [v, -v] }).collect();
+        write_wav(&src, &x, rate, 2).unwrap();
+        let mut files: Vec<(String, std::path::PathBuf)> = vec![("wav".into(), src.clone())];
+        for f in ["flac", "mp3"] {
+            files.push((f.into(), convert(&src, &dir.join("out"), &Target { format: f.into(), kbps: 320 }).unwrap()));
+        }
+        // made by other encoders, when there's one here to make them
+        for extra in ["ff.mp3", "ff.m4a"] {
+            if dir.join(extra).exists() {
+                files.push((extra.into(), dir.join(extra)));
+            }
+        }
+        for (f, file) in files {
+            let whole: Vec<f32> = crate::decode::FileSource::open(&file).unwrap().collect();
+            eprintln!("{f}: {} frames decoded", whole.len() / 2);
+            for secs in [1.2345f64, 4.0, 6.789] {
+                let mut s = crate::decode::FileSource::open(&file).unwrap();
+                // (seeks straight after opening, like a DJ cue)
+                s.try_seek(std::time::Duration::from_secs_f64(secs)).unwrap();
+                let got: Vec<f32> = s.by_ref().take(2000).collect();
+                let at = (secs * rate as f64).round() as usize * 2;
+                let want = &whole[at..at + 2000];
+                let err: f32 = got.iter().zip(want).map(|(a, b)| (a - b).abs()).sum::<f32>() / 2000.0;
+                let lossy = f != "wav" && f != "flac";
+                if err >= if lossy { 0.08 } else { 0.01 } {
+                    let lag = (-4000i64..4000).max_by_key(|l| { let a = (at as i64 + l * 2) as usize; (got.iter().zip(&whole[a..a + 2000]).map(|(x, y)| x * y).sum::<f32>() * 1e4) as i64 }).unwrap();
+                    eprintln!("{f} at {secs}s is off (mean diff {err}), by {lag} frames");
+                    bad = true;
+                }
+            }
+        }
+        assert!(!bad);
+    }
+}
+
+/// For other modules' tests: writes a float WAV.
+#[cfg(test)]
+pub fn write_wav_for_tests(path: &Path, x: &[f32], rate: u32, ch: u16) -> Result<(), String> {
+    write_wav(path, x, rate, ch)
+}

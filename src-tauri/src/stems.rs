@@ -86,7 +86,7 @@ pub fn install(net: &crate::online::Net, progress: &dyn Fn(u64, u64)) -> Result<
 fn key(path: &str) -> String {
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mtime = crate::library::mtime_of(Path::new(path));
-    format!("{:08x}-{size}-{mtime}", crate::dj::enc_hash(path))
+    format!("{:08x}-{size}-{mtime}-t", crate::dj::enc_hash(path))
 }
 
 fn write_pcm(p: &Path, x: &[f32]) {

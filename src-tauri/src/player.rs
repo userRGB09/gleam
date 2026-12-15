@@ -40,6 +40,20 @@ pub struct MixPlan {
     /// when beatmatched, Fade otherwise
     #[serde(default)]
     pub transition: Option<crate::fx::Transition>,
+    /// beats of the outgoing song around the blend and of the incoming one
+    /// (seconds in each song): the player keeps them locked together
+    #[serde(default)]
+    pub beats_out: Vec<f32>,
+    #[serde(default)]
+    pub beats_in: Vec<f32>,
+    /// seconds the new song takes to ease back to its own tempo afterwards
+    #[serde(default)]
+    pub ramp: f64,
+    /// the kind of transition and why it was chosen, for the DJ's screen
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -120,6 +134,8 @@ pub enum Cmd {
     /// replace whatever is queued after the current song with this one
     /// (Encore DJ steering); ignored once the blend into the next song began
     ReplaceNext(QueueItem),
+    /// a better plan for how to mix into queue item `index`
+    SetMix(usize, MixPlan),
     /// effects on the music
     SongFx(crate::fx::FxSettings),
     /// play a stretch of one song into the next with its transition, to
@@ -172,6 +188,12 @@ struct Deck {
     // out: it's whatever the rest don't cover) and their levels
     stems: Option<Arc<Vec<Vec<f32>>>>,
     stem_ctl: StemCtl,
+    /// source frames read ahead of what's heard (the time-stretch's latency)
+    lat: f64,
+    /// a transition's levels for the singer and for the rest (separated
+    /// vocals only)
+    tr_vox: f32,
+    tr_inst: f32,
 }
 
 /// Stems Pro levels: one per part, in crate::stems::PARTS order.
@@ -237,21 +259,59 @@ impl Deck {
             kara_lp: [[0.0; 2]; 2],
             stems: None,
             stem_ctl: StemCtl::default(),
+            lat: 0.0,
+            tr_vox: 1.0,
+            tr_inst: 1.0,
         })
     }
 
+    /// Where the song is, as heard (the stretch reads a little ahead).
     fn seconds(&self) -> f64 {
-        self.pos as f64 / self.rate as f64
+        (self.pos as f64 - self.lat).max(0.0) / self.rate as f64
+    }
+
+    /// Source frames read per output frame.
+    fn step(&self) -> f64 {
+        self.speed * self.rate as f64 / OUT_RATE as f64
+    }
+
+    /// Fills the time-stretch so its output starts exactly at the current
+    /// position, instead of about 120 ms later: read ahead by its latency
+    /// and hand that to it as pre-roll.
+    fn prime(&mut self) {
+        let step = self.step();
+        let Some(s) = &mut self.stretch else { return };
+        s.reset();
+        let ahead = s.input_latency() as f64 + s.output_latency() as f64 * step;
+        let n = ahead.round() as usize;
+        let mut pre = Vec::with_capacity(n * 2);
+        for _ in 0..n {
+            match self.read_frame() {
+                Some(f) => pre.extend_from_slice(&f),
+                None => break,
+            }
+        }
+        if let Some(s) = &mut self.stretch {
+            if !pre.is_empty() {
+                s.seek(&pre, step);
+            }
+        }
+        self.lat = (pre.len() / 2) as f64;
+        self.in_acc = 0.0;
     }
 
     fn seek(&mut self, secs: f64) {
-        let _ = self.src.try_seek(Duration::from_secs_f64(secs.max(0.0)));
-        self.pos = (secs.max(0.0) * self.rate as f64) as u64;
+        if self.src.try_seek(Duration::from_secs_f64(secs.max(0.0))).is_err() {
+            // a file that can't jump: stay where it is rather than lose track
+            return;
+        }
+        self.pos = (secs.max(0.0) * self.rate as f64).round() as u64;
         self.ended = false;
         self.primed = false;
         self.frac = 0.0;
-        if let Some(s) = &mut self.stretch {
-            s.reset();
+        self.lat = 0.0;
+        if self.stretch.is_some() {
+            self.prime();
         }
     }
 
@@ -288,6 +348,20 @@ impl Deck {
                         out[c] += g[7] * (f[c] - sum[c]);
                     }
                     return Some(out);
+                }
+            }
+        }
+        let (tv, ti) = (self.tr_vox, self.tr_inst);
+        if (tv - 1.0).abs() > 0.001 || (ti - 1.0).abs() > 0.001 {
+            if let Some(v) = &self.vocals {
+                if idx + 1 < v.len() {
+                    // a transition moving the singer and the band apart:
+                    // band = mix - vocals
+                    let vl = self.vocal_level * tv;
+                    for c in 0..2 {
+                        f[c] = ti * (f[c] - v[idx + c]) + vl * v[idx + c];
+                    }
+                    return Some(f);
                 }
             }
         }
@@ -340,9 +414,14 @@ impl Deck {
         self.stem_ctl = *STEM_CTL.lock();
         let ratio = self.rate as f64 / OUT_RATE as f64;
         if self.stretch.is_none() && self.wants_stretch() {
-            let mut s = Stretch::preset_default(2, OUT_RATE);
-            s.reset();
-            self.stretch = Some(s);
+            // carry on from exactly what's heard now: the plain path reads
+            // one frame ahead (cur), so start the stretch from there
+            if self.primed {
+                self.pos = self.pos.saturating_sub(1);
+                let _ = self.src.try_seek(Duration::from_secs_f64(self.pos as f64 / self.rate as f64));
+            }
+            self.stretch = Some(Stretch::preset_default(2, OUT_RATE));
+            self.prime();
         }
         self.out_buf.resize(frames * 2, 0.0);
         if self.stretch.is_some() {
@@ -416,6 +495,41 @@ struct Fade {
     done: u64,
     len: u64,
     tr: crate::fx::Transition,
+    /// keep the incoming song's beats on the outgoing song's
+    lock: Option<BeatLock>,
+    /// seconds to ease the new song back to its own tempo afterwards
+    ramp: f64,
+}
+
+/// Beats of both songs (seconds in each) and the incoming song's speed.
+struct BeatLock {
+    a: Vec<f32>,
+    b: Vec<f32>,
+    base: f64,
+    /// the steady part of the correction (a tempo estimate a hair off)
+    integ: f64,
+}
+
+/// Where a time falls among beats, in beats (2.5 = halfway from beat 2 to 3).
+fn beat_phase(beats: &[f32], t: f64) -> Option<f64> {
+    let t = t as f32;
+    let i = beats.partition_point(|b| *b <= t);
+    if i == 0 || i >= beats.len() {
+        return None;
+    }
+    let (b0, b1) = (beats[i - 1], beats[i]);
+    Some((i - 1) as f64 + ((t - b0) / (b1 - b0).max(1e-3)) as f64)
+}
+
+/// A blend waiting for the outgoing song to reach its point: the audio
+/// thread starts it on that exact sample.
+struct Pending {
+    at: f64,
+    len: f64,
+    tr: crate::fx::Transition,
+    rate: f64,
+    lock: Option<(Vec<f32>, Vec<f32>)>,
+    ramp: f64,
 }
 
 impl Fade {
@@ -424,6 +538,8 @@ impl Fade {
             done: 0,
             len: (secs.max(0.05) * OUT_RATE as f64) as u64,
             tr,
+            lock: None,
+            ramp: 0.0,
         }
     }
 }
@@ -456,10 +572,55 @@ struct Mixer {
     started: Vec<i64>,
     /// the current song changed inside the audio thread (gapless move)
     advanced: bool,
+    pending: Option<Pending>,
+    /// a blend started inside the audio thread (this song is coming in)
+    mix_began: Option<i64>,
+    /// after a blend: (speed to reach, change per output frame)
+    ramp: Option<(f64, f64)>,
+    /// Sing's speed, the speed songs return to
+    base_speed: f64,
 }
 
 impl Mixer {
+    /// Renders a block, starting a waiting blend on its exact sample.
     fn render(&mut self, out: &mut [f32], viz: &VizBuffer) {
+        if self.pending.is_some() && (self.b.is_none() || self.a.is_none() || self.fade.is_some()) {
+            self.pending = None;
+        }
+        let frames = out.len() / 2;
+        if !self.paused {
+            if let (Some(p), Some(a)) = (&self.pending, &self.a) {
+                let left = (p.at - a.seconds()) * OUT_RATE as f64 / a.speed.max(0.05);
+                let k = if left <= 0.0 { 0 } else { left.ceil() as usize };
+                if k < frames {
+                    if k > 0 {
+                        self.render_block(&mut out[..k * 2], viz);
+                    }
+                    self.start_pending();
+                    self.render_block(&mut out[k * 2..], viz);
+                    return;
+                }
+            }
+        }
+        self.render_block(out, viz);
+    }
+
+    fn start_pending(&mut self) {
+        let Some(p) = self.pending.take() else { return };
+        let Some(b) = &mut self.b else { return };
+        b.gain = 0.0;
+        // beatmatch: play the new song at the old one's tempo for the
+        // blend, then ease back
+        b.speed = p.rate * self.base_speed;
+        let id = b.item.id;
+        let mut f = Fade::new(p.len.max(0.05), p.tr);
+        f.lock = p.lock.map(|(a, bb)| BeatLock { a, b: bb, base: p.rate * self.base_speed, integ: 0.0 });
+        f.ramp = p.ramp;
+        self.fade = Some(f);
+        self.mix_began = Some(id);
+    }
+
+    fn render_block(&mut self, out: &mut [f32], viz: &VizBuffer) {
         let frames = out.len() / 2;
         out.iter_mut().for_each(|s| *s = 0.0);
         if self.paused {
@@ -490,10 +651,27 @@ impl Mixer {
             if let Some(a) = &mut self.a {
                 a.gain = shape(va);
                 a.tone = ta;
+                a.tr_vox = f.tr.out.vox.at(t);
+                a.tr_inst = f.tr.out.inst.at(t);
             }
             if let Some(b) = &mut self.b {
                 b.gain = shape(vb);
                 b.tone = tb;
+                b.tr_vox = f.tr.inn.vox.at(t);
+                b.tr_inst = f.tr.inn.inst.at(t);
+            }
+            // keep the beats locked: nudge the new song's speed by how far
+            // its beat is from the old song's (a little at a time)
+            if let (Some(l), Some(a), Some(b)) = (&mut f.lock, &self.a, &mut self.b) {
+                if let (Some(pa), Some(pb)) = (beat_phase(&l.a, a.seconds()), beat_phase(&l.b, b.seconds())) {
+                    let mut e = (pb - pa).rem_euclid(1.0);
+                    if e > 0.5 {
+                        e -= 1.0;
+                    }
+                    let k = frames as f64 / BLOCK as f64;
+                    l.integ = (l.integ + e * 0.003 * k).clamp(-0.02, 0.02);
+                    b.speed = l.base * (1.0 - (e * 0.3 + l.integ).clamp(-0.025, 0.025));
+                }
             }
             echo_send = f.tr.echo.at(t);
             f.done += frames as u64;
@@ -557,9 +735,18 @@ impl Mixer {
                 self.finished.push(a.item.id);
             }
             self.a = self.b.take();
+            let ramp = self.fade.as_ref().map(|f| f.ramp).unwrap_or(0.0);
             if let Some(a) = &mut self.a {
                 a.gain = 1.0;
                 a.tone = Default::default();
+                a.tr_vox = 1.0;
+                a.tr_inst = 1.0;
+                // ease back to its own tempo over a few bars
+                let target = self.base_speed;
+                if (a.speed - target).abs() > 0.0005 {
+                    let secs = if ramp > 0.0 { ramp } else { 6.0 };
+                    self.ramp = Some((target, (target - a.speed) / (secs * OUT_RATE as f64)));
+                }
             }
             self.fade = None;
         } else if !a_alive && self.fade.is_none() {
@@ -573,6 +760,15 @@ impl Mixer {
                 self.started.push(b.item.id);
                 self.advanced = true;
                 self.a = Some(b);
+            }
+        }
+        if let (Some((to, step)), Some(a)) = (self.ramp, &mut self.a) {
+            let next = a.speed + step * frames as f64;
+            if (step > 0.0 && next >= to) || (step < 0.0 && next <= to) || step == 0.0 {
+                a.speed = to;
+                self.ramp = None;
+            } else {
+                a.speed = next;
             }
         }
         self.song_fx.process(out);
@@ -610,12 +806,15 @@ impl Mixer {
         {
             self.voice = None;
         }
-        let mut q = viz.lock();
-        for i in 0..frames {
-            q.push_back(0.5 * (out[i * 2] + out[i * 2 + 1]));
-        }
-        while q.len() > VIZ_LEN {
-            q.pop_front();
+        // the visualizer's copy: never wait for it on the audio thread (a
+        // missed block only makes the picture skip a frame, never the sound)
+        if let Some(mut q) = viz.try_lock() {
+            for i in 0..frames {
+                q.push_back(0.5 * (out[i * 2] + out[i * 2 + 1]));
+            }
+            while q.len() > VIZ_LEN {
+                q.pop_front();
+            }
         }
     }
 }
@@ -696,6 +895,7 @@ impl Player {
                     volume,
                     duck: 1.0,
                     paused: true,
+                    base_speed: 1.0,
                     ..Default::default()
                 }));
                 // The output stream must stay alive (and on this thread).
@@ -795,6 +995,18 @@ impl Player {
                                     status.lock().queue_len = q.len();
                                 }
                             }
+                            Cmd::SetMix(index, plan) => {
+                                let mut m = mixer.lock();
+                                if m.fade.is_none() && m.pending.is_none() {
+                                    if let Some(it) = queue.lock().get_mut(index) {
+                                        it.mix = Some(plan);
+                                    }
+                                    // a song already loaded for it is loaded again at the new point
+                                    if m.b.as_ref().is_some_and(|b| b.index == index) {
+                                        m.b = None;
+                                    }
+                                }
+                            }
                             Cmd::Append(items) => {
                                 let mut q = queue.lock();
                                 q.extend(items);
@@ -876,6 +1088,8 @@ impl Player {
                             }
                             Cmd::Seek(secs) => {
                                 let mut m = mixer.lock();
+                                m.pending = None;
+                                m.ramp = None;
                                 // finish any blend first, then jump
                                 if m.fade.is_some() {
                                     if let Some(b) = m.b.take() {
@@ -910,6 +1124,7 @@ impl Player {
                             Cmd::Sing(s) => {
                                 sing = s;
                                 let mut m = mixer.lock();
+                                m.base_speed = sing.speed as f64;
                                 let mm = &mut *m;
                                 for d in [&mut mm.a, &mut mm.b].into_iter().flatten() {
                                     prepare(d, &sing, &vocals);
@@ -1062,6 +1277,21 @@ impl Player {
                     for id in m.started.drain(..).collect::<Vec<_>>() {
                         on_event(Event::TrackStarted(id));
                     }
+                    if let Some(id) = m.mix_began.take() {
+                        if let Some(b) = &m.b {
+                            let (idx, dur) = (b.index, b.item.duration);
+                            {
+                                let mut st = status.lock();
+                                st.track_id = Some(id);
+                                st.index = idx;
+                                st.duration = dur;
+                                st.mixing = true;
+                            }
+                            drop(m);
+                            on_event(Event::TrackStarted(id));
+                            continue;
+                        }
+                    }
                     let Some(a) = &m.a else {
                         if !m.paused {
                             m.paused = true;
@@ -1113,48 +1343,41 @@ impl Player {
                             m.b = Some(d);
                         }
                     }
-                    // time to blend into it?
+                    // the blend into it: handed to the audio thread a moment
+                    // early, which starts it on the exact sample
                     let blend = next_mix.is_some() || crossfade > 0.0;
-                    if blend && m.b.is_some() && pos >= start_mix_at {
-                        let (len, tr, rate) = match &next_mix {
+                    if blend && m.b.is_some() && m.pending.is_none() && pos >= start_mix_at - 1.0 {
+                        let (len, tr, rate, lock, ramp) = match &next_mix {
                             Some(x) => {
-                                let r = if x.bpm_out > 0.0 && x.bpm_in > 0.0 {
-                                    x.bpm_out / x.bpm_in
-                                } else {
-                                    1.0
-                                };
+                                let r = if x.bpm_out > 0.0 && x.bpm_in > 0.0 { x.bpm_out / x.bpm_in } else { 1.0 };
                                 let r = if (r - 1.0).abs() <= 0.08 { r } else { 1.0 };
-                                let tr = x
-                                    .transition
-                                    .clone()
-                                    .unwrap_or_else(|| default_transition(x.bass_swap));
-                                (x.fade, tr, r)
+                                let tr = x.transition.clone().unwrap_or_else(|| default_transition(x.bass_swap));
+                                // a cut doesn't overlap: the new song keeps its own tempo
+                                let cut = matches!(tr.preset.as_str(), "Cut" | "Drop Swap" | "Echo Out");
+                                let r = if cut { 1.0 } else { r };
+                                let lock = if !cut && x.beats_out.len() >= 4 && x.beats_in.len() >= 4 { Some((x.beats_out.clone(), x.beats_in.clone())) } else { None };
+                                (x.fade, tr, r, lock, x.ramp)
                             }
-                            None => (crossfade as f64, crate::fx::transition("Fade"), 1.0),
+                            None => (crossfade as f64, crate::fx::transition("Fade"), 1.0, None, 0.0),
                         };
-                        if let Some(b) = &mut m.b {
-                            b.gain = 0.0;
-                            // beatmatch: play the new song at the old one's tempo
-                            // for the blend, then ease back (below)
-                            b.speed = rate * sing.speed as f64;
-                            let id = b.item.id;
-                            let idx = b.index;
-                            let dur = b.item.duration;
-                            m.fade = Some(Fade::new(len.max(0.05), tr));
-                            {
-                                let mut st = status.lock();
-                                st.track_id = Some(id);
-                                st.index = idx;
-                                st.duration = dur;
-                                st.mixing = true;
+                        let uses_vocals = tr.out.uses_vocals() || tr.inn.uses_vocals();
+                        if uses_vocals {
+                            // the singer and the band apart need Sing's vocals
+                            let load = |d: &Deck| if d.rate == crate::sing::RATE && d.vocals.is_none() { crate::sing::cached(&d.item.path).map(Arc::new) } else { None };
+                            let (va, vb) = (m.a.as_ref().and_then(load), m.b.as_ref().and_then(load));
+                            if let (Some(v), Some(a)) = (va, &mut m.a) {
+                                a.vocals = Some(v);
                             }
-                            drop(m);
-                            on_event(Event::TrackStarted(id));
-                            continue;
+                            if let (Some(v), Some(b)) = (vb, &mut m.b) {
+                                b.vocals = Some(v);
+                            }
                         }
+                        m.base_speed = sing.speed as f64;
+                        m.pending = Some(Pending { at: start_mix_at, len, tr, rate, lock, ramp });
                     }
-                    // after a beatmatched blend, ease the tempo back to normal
-                    if let Some(a) = &mut m.a {
+                    // a change of practice speed: ease to it
+                    let busy = m.ramp.is_some() || m.fade.is_some();
+                    if let (false, Some(a)) = (busy, &mut m.a) {
                         let target = sing.speed as f64;
                         if (a.speed - target).abs() > 0.0005 {
                             a.speed += (target - a.speed).clamp(-0.0004, 0.0004);
@@ -1307,6 +1530,7 @@ mod tests {
         let mut m = Mixer {
             volume: 1.0,
             duck: 1.0,
+            base_speed: 1.0,
             ..Default::default()
         };
         m.a = Some(Deck::open(QueueItem { id: 1, ..item(a) }, 0).unwrap());
@@ -1323,5 +1547,101 @@ mod tests {
         assert_eq!(m.finished, vec![1]);
         let mono: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
         println!("after the blend: {:.0} Hz", freq(&mono, 44100.0));
+    }
+}
+
+#[cfg(test)]
+mod beatmatch_tests {
+    use super::*;
+
+    /// Clicks on every beat, on one side only (left for the outgoing song,
+    /// right for the incoming one), so the two can be told apart.
+    fn clicks(path: &std::path::Path, bpm: f32, secs: f32, left: bool) {
+        let rate = 44100usize;
+        let n = (secs * rate as f32) as usize;
+        let mut x = vec![0.0f32; n * 2];
+        let beat = 60.0 / bpm;
+        let mut t = 0.0f32;
+        while t < secs {
+            let s = (t * rate as f32).round() as usize;
+            for k in 0..60 {
+                if s + k < n {
+                    let v = (1.0 - k as f32 / 60.0) * if k % 2 == 0 { 0.9 } else { -0.9 };
+                    x[(s + k) * 2 + if left { 0 } else { 1 }] = v;
+                }
+            }
+            t += beat;
+        }
+        crate::convert::write_wav_for_tests(path, &x, rate as u32, 2).unwrap();
+    }
+
+    fn onsets(ch: &[f32]) -> Vec<f64> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < ch.len() {
+            if ch[i].abs() > 0.3 {
+                out.push(i as f64 / OUT_RATE as f64);
+                i += 2000;
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    /// A blend from a 120 BPM song into a 124 BPM one: the new song comes in
+    /// on the exact sample, its beats sit on the old song's beats all the
+    /// way through (time-stretched to 120), then it eases back to 124.
+    #[test]
+    fn blends_on_the_beat() {
+        let dir = std::env::temp_dir().join("gleam-beatmatch");
+        let _ = std::fs::create_dir_all(&dir);
+        let (pa, pb) = (dir.join("a.wav"), dir.join("b.wav"));
+        clicks(&pa, 120.0, 60.0, true);
+        clicks(&pb, 124.0, 60.0, false);
+        let beats = |bpm: f32| (0..200).map(|k| k as f32 * 60.0 / bpm).collect::<Vec<f32>>();
+        let viz: VizBuffer = Default::default();
+        let mut m = Mixer { volume: 1.0, duck: 1.0, base_speed: 1.0, ..Default::default() };
+        let mut a = Deck::open(QueueItem { id: 1, path: pa.to_string_lossy().into(), duration: 60.0, mix: None }, 0).unwrap();
+        a.seek(29.0);
+        m.a = Some(a);
+        // B comes in at its bar 4 (16 beats in)
+        let in_at = 16.0 * 60.0 / 124.0;
+        let mut b = Deck::open(QueueItem { id: 2, path: pb.to_string_lossy().into(), duration: 60.0, mix: None }, 1).unwrap();
+        b.seek(in_at as f64);
+        b.gain = 0.0;
+        m.b = Some(b);
+        let mut tr = crate::fx::transition("Fade");
+        tr.out.vol = crate::fx::Curve::hold(1.0);
+        tr.inn.vol = crate::fx::Curve::hold(1.0);
+        m.pending = Some(Pending { at: 30.0, len: 16.0, tr, rate: 124.0 / 120.0 * 120.0 / 124.0 * (120.0 / 124.0), lock: Some((beats(120.0), beats(124.0))), ramp: 4.0 });
+        // let the lock settle from a slightly wrong tempo guess
+        if let Some(p) = &mut m.pending {
+            p.rate = 120.0 / 124.0 * 1.003;
+        }
+        let mut out = Vec::new();
+        let mut buf = vec![0.0f32; BLOCK * 2];
+        for _ in 0..(OUT_RATE as usize * 24 / BLOCK) {
+            m.render(&mut buf, &viz);
+            out.extend_from_slice(&buf);
+        }
+        let left: Vec<f32> = out.chunks(2).map(|f| f[0]).collect();
+        let right: Vec<f32> = out.chunks(2).map(|f| f[1]).collect();
+        let (oa, ob) = (onsets(&left), onsets(&right));
+        // B starts exactly when A reaches 30.0 s (1 s in): its first beat is
+        // there (the stretch fades its very first sound in, so check the
+        // next one, a beat of A later)
+        assert!((ob[0] - 1.5).abs() < 0.003, "first incoming beat at {:.4} s", ob[0]);
+        // during the blend (A's beats every 0.5 s) B's beats stay on them
+        let mut worst = 0.0f64;
+        for t in ob.iter().filter(|t| **t > 1.0 && **t < 16.5) {
+            let d = oa.iter().map(|x| (x - t).abs()).fold(f64::MAX, f64::min);
+            worst = worst.max(d);
+        }
+        assert!(worst < 0.004, "beats drifted apart by {:.1} ms", worst * 1000.0);
+        // afterwards it eases back to its own 124 BPM
+        let late: Vec<f64> = ob.iter().copied().filter(|t| *t > 21.0).collect();
+        let gap = (late[late.len() - 1] - late[0]) / (late.len() - 1) as f64;
+        assert!((gap - 60.0 / 124.0).abs() < 0.002, "beat every {gap:.4} s after the blend");
     }
 }

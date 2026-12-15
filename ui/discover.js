@@ -66,95 +66,213 @@ function radioTick() {
   }
 }
 
-// ------------------------------------------------------------ Mood Map
+// ------------------------------------------------------------ Mood Sphere
+// 25 moods around a sphere; every song floats inside it, placed by how it
+// sounds (bright/happy left to right, energy up, roughness toward you).
+// Drag to turn it (it keeps spinning, then drifts), scroll to zoom, click a
+// mood to light up its songs and make a playlist of them, click a song to
+// play it.
+const MS = { data: null, rx: -0.32, ry: 0.55, vx: 0, vy: 0, auto: 0.0022, zoom: 1, sel: -1, picked: [], count: 25, hover: null, hit: [], dots: [], raf: 0, aim: null, t0: performance.now() };
+
 async function renderMoodMap(el) {
-  $("crumb").innerHTML = `Library <b>›</b> <strong>Mood Map</strong>`;
-  el.innerHTML = `<div class="pl-head"><div><h1>Mood Map</h1><div class="muted" id="mm-sub">Every song, placed by how it feels. Draw a path and Encore DJ plays along it.</div></div><span class="grow"></span>
-    <div class="pl-actions"><button class="sbtn" id="mm-clear">Clear Path</button><button class="obtn" id="mm-play" disabled>Play the Path</button></div></div>
-    <div class="mm-wrap"><canvas id="mm" aria-label="Mood map"></canvas>
-      <span class="mm-ax mm-top">Happy · Bright</span><span class="mm-ax mm-bot">Dark · Moody</span><span class="mm-ax mm-l">Calm</span><span class="mm-ax mm-r">Energetic</span>
-      <div class="mm-tip" id="mm-tip" hidden></div></div>`;
+  $("crumb").innerHTML = `Library <b>›</b> <strong>Mood Sphere</strong>`;
+  el.innerHTML = `<div class="pl-head"><div><h1>Mood Sphere</h1><div class="muted" id="mm-sub">Every song, placed by how it feels. Drag to turn it; click a mood to make a playlist of it.</div></div></div>
+    <div class="ms-wrap"><div class="ms-stage"><canvas id="mm" aria-label="Mood sphere"></canvas><div class="mm-tip" id="mm-tip" hidden></div>
+      <div class="ms-hint">Bright &amp; happy →<br>↑ More energy<br>Rougher sounds toward you</div></div>
+      <aside class="ms-side"><div class="ms-chips" id="ms-chips"></div><div class="ms-pick" id="ms-pick"><p class="muted small">Pick a mood to see its songs.</p></div></aside></div>`;
   await ensureSounds();
-  DISC.map = await invoke("sound_map");
-  if (DISC.learned && DISC.learned[0] < DISC.learned[1]) $("mm-sub").textContent = `Learning how your songs sound: ${DISC.learned[0]} of ${DISC.learned[1]}. The map fills in as it goes.`;
-  DISC.path = [];
-  drawMood();
-  const c = $("mm");
-  const pt = (e) => { const r = c.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, 1 - (e.clientY - r.top) / r.height]; };
-  let drawing = false;
-  c.onpointerdown = (e) => { drawing = true; DISC.path = [pt(e)]; c.setPointerCapture(e.pointerId); drawMood(); };
-  c.onpointermove = (e) => {
-    const p = pt(e);
-    if (drawing) { const l = DISC.path[DISC.path.length - 1]; if (Math.hypot(p[0] - l[0], p[1] - l[1]) > 0.01) DISC.path.push(p); drawMood(); return; }
-    const near = nearestSong(p, 0.03);
-    const tip = $("mm-tip");
-    if (near) { const t = S.byId.get(near[0]); tip.hidden = false; tip.textContent = t ? `${t.title} — ${t.artist}` : ""; tip.style.left = e.offsetX + 12 + "px"; tip.style.top = e.offsetY + 12 + "px"; } else tip.hidden = true;
-  };
-  c.onpointerup = () => { drawing = false; drawMood(); $("mm-play").disabled = pathSongs().length < 2; };
-  c.ondblclick = (e) => { const n = nearestSong(pt(e), 0.03); if (n) playIds([n[0]], 0); };
-  $("mm-clear").onclick = () => { DISC.path = []; drawMood(); $("mm-play").disabled = true; };
-  $("mm-play").onclick = () => {
-    const ids = pathSongs();
-    invoke("play_mixed", { ids, append: false }).then(() => setStatus(`Playing ${plural(ids.length, "song")} along your path`));
-  };
+  MS.data = await invoke("mood_sphere");
+  if (DISC.learned && DISC.learned[0] < DISC.learned[1]) $("mm-sub").textContent = `Learning how your songs sound: ${DISC.learned[0]} of ${DISC.learned[1]}. The sphere fills in as it goes.`;
+  drawChips();
+  wireSphere();
+  if (MS.sel >= 0) pickMood(MS.sel);
+  if (!MS.raf) MS.raf = requestAnimationFrame(sphereLoop);
 }
-function nearestSong(p, maxd) {
+
+function drawChips() {
+  if (!$("ms-chips") || !MS.data) return;
+  const counts = new Array(25).fill(0);
+  for (const d of MS.data.songs) counts[d.moods[0]]++;
+  $("ms-chips").innerHTML = MS.data.labels.map((l, i) => `<button class="ms-chip${i === MS.sel ? " on" : ""}" data-m="${i}" style="--c:${l.color}"><i></i>${esc(l.name)}<span>${counts[i] || ""}</span></button>`).join("");
+  $("ms-chips").querySelectorAll("button").forEach((b) => (b.onclick = () => pickMood(+b.dataset.m)));
+}
+
+async function pickMood(i) {
+  MS.sel = i;
+  const l = MS.data.labels[i];
+  // turn the sphere so this mood faces you
+  MS.aim = { ry: Math.atan2(-l.pos[0], l.pos[2]), rx: Math.atan2(l.pos[1], Math.hypot(l.pos[0], l.pos[2])) * 0.8 };
+  MS.vy = 0;
+  drawChips();
+  MS.picked = await invoke("mood_songs", { mood: i, count: MS.count }).catch(() => []);
+  const box = $("ms-pick");
+  if (!box) return;
+  box.innerHTML = `<h3 style="color:${l.color}">${esc(l.name)}</h3>
+    <div class="muted small">${MS.picked.length ? plural(MS.picked.length, "song") + " that feel " + esc(l.name.toLowerCase()) : "No songs feel like this yet."}</div>
+    <label class="ms-count"><span>Songs</span><input type="range" id="ms-n" min="5" max="100" step="5" value="${MS.count}"><b id="ms-n-v">${MS.count}</b></label>
+    <div class="ms-acts"><button class="obtn" id="ms-play" ${MS.picked.length ? "" : "disabled"}>Play as a Mix</button><button class="sbtn" id="ms-save" ${MS.picked.length ? "" : "disabled"}>Save as Playlist</button></div>
+    <ol class="ms-list">${MS.picked.map((id) => { const t = S.byId.get(id); return t ? `<li data-id="${id}"><b>${esc(t.title)}</b> <span class="muted">${esc(t.artist)}</span></li>` : ""; }).join("")}</ol>`;
+  let tm = 0;
+  $("ms-n").oninput = (e) => { MS.count = +e.target.value; $("ms-n-v").textContent = MS.count; clearTimeout(tm); tm = setTimeout(() => pickMood(i), 250); };
+  $("ms-play").onclick = () => invoke("play_mixed", { ids: MS.picked, append: false }).then(() => setStatus(`Playing a ${l.name.toLowerCase()} mix: ${plural(MS.picked.length, "song")}`)).catch((e) => setStatus(String(e)));
+  $("ms-save").onclick = async () => {
+    const name = await askText("Name the playlist", `${l.name} Mix`);
+    if (!name) return;
+    try {
+      await invoke("playlist_create", { name, smart: null, ids: MS.picked });
+      await loadPlaylists();
+      setStatus(`Made “${name}” with ${plural(MS.picked.length, "song")}.`);
+    } catch (e) { setStatus(String(e)); }
+  };
+  box.querySelectorAll("li[data-id]").forEach((li) => (li.ondblclick = () => playIds([+li.dataset.id], 0)));
+}
+
+function wireSphere() {
+  const c = $("mm");
+  let down = null, moved = 0, last = null;
+  c.onpointerdown = (e) => { down = [e.clientX, e.clientY]; last = [e.clientX, e.clientY, performance.now()]; moved = 0; MS.aim = null; c.setPointerCapture(e.pointerId); };
+  c.onpointermove = (e) => {
+    const r = c.getBoundingClientRect();
+    MS.mouse = [e.clientX - r.left, e.clientY - r.top];
+    if (!down) return;
+    const dx = e.clientX - last[0], dy = e.clientY - last[1], dt = Math.max(1, performance.now() - last[2]);
+    moved += Math.abs(dx) + Math.abs(dy);
+    MS.ry += dx * 0.008; MS.rx = Math.max(-1.4, Math.min(1.4, MS.rx + dy * 0.008));
+    MS.vy = (dx * 0.008) / dt * 16; MS.vx = (dy * 0.008) / dt * 16;
+    last = [e.clientX, e.clientY, performance.now()];
+  };
+  c.onpointerup = (e) => {
+    const click = down && moved < 5;
+    down = null;
+    if (!click) return;
+    const r = c.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+    const lab = MS.hit.find((h) => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1);
+    if (lab) return pickMood(lab.i);
+    const dot = nearestDot(x, y, 9);
+    if (dot) playIds([dot.id], 0);
+  };
+  c.onpointerleave = () => { MS.mouse = null; $("mm-tip").hidden = true; };
+  c.onwheel = (e) => { e.preventDefault(); MS.zoom = Math.max(0.7, Math.min(1.9, MS.zoom * (e.deltaY > 0 ? 0.92 : 1.08))); };
+}
+
+function nearestDot(x, y, maxd) {
   let best = null, bd = maxd;
-  for (const s of DISC.map || []) { const d = Math.hypot(s[1] - p[0], s[2] - p[1]); if (d < bd) { bd = d; best = s; } }
+  for (const d of MS.dots) { const dd = Math.hypot(d.x - x, d.y - y); if (dd < bd && d.z > -0.6) { bd = dd; best = d; } }
   return best;
 }
-function pathSongs() {
-  // walk the path, picking the nearest song not yet used every few steps
-  const used = new Set(), out = [];
-  const P = DISC.path;
-  if (P.length < 2) return out;
-  let len = 0;
-  for (let i = 1; i < P.length; i++) len += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
-  const n = Math.max(4, Math.min(24, Math.round(len * 20)));
-  for (let k = 0; k < n; k++) {
-    const want = (k / (n - 1)) * len;
-    let acc = 0, p = P[0];
-    for (let i = 1; i < P.length; i++) {
-      const d = Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
-      if (acc + d >= want) { const f = (want - acc) / (d || 1); p = [P[i - 1][0] + (P[i][0] - P[i - 1][0]) * f, P[i - 1][1] + (P[i][1] - P[i - 1][1]) * f]; break; }
-      acc += d; p = P[i];
-    }
-    let best = null, bd = Infinity;
-    for (const s of DISC.map) { if (used.has(s[0])) continue; const d = Math.hypot(s[1] - p[0], s[2] - p[1]); if (d < bd) { bd = d; best = s; } }
-    if (best && bd < 0.2) { used.add(best[0]); out.push(best[0]); }
-  }
-  return out;
-}
-function drawMood() {
+
+function sphereLoop() {
+  MS.raf = 0;
   const c = $("mm");
-  if (!c) return;
+  if (!c || S.source !== "moodmap") return;
+  MS.raf = requestAnimationFrame(sphereLoop);
+  // fluid motion: turn toward an aim, or coast and settle into a slow spin
+  if (MS.aim) {
+    let d = ((MS.aim.ry - MS.ry + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    MS.ry += d * 0.08; MS.rx += (MS.aim.rx - MS.rx) * 0.08;
+    if (Math.abs(d) < 0.002 && Math.abs(MS.aim.rx - MS.rx) < 0.002) MS.aim = null;
+  } else {
+    MS.vy += (MS.auto - MS.vy) * 0.02; MS.vx *= 0.94;
+    MS.ry += MS.vy; MS.rx = Math.max(-1.4, Math.min(1.4, MS.rx + MS.vx));
+  }
+  drawSphere();
+}
+function drawMood() { if (S.source === "moodmap") drawSphere(); }
+
+function drawSphere() {
+  const c = $("mm");
+  if (!c || !MS.data) return;
   const dpr = devicePixelRatio || 1, w = c.clientWidth, h = c.clientHeight;
-  c.width = w * dpr; c.height = h * dpr;
+  if (c.width !== Math.round(w * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
   const x = c.getContext("2d");
-  x.scale(dpr, dpr);
-  // a soft field of colour: calm-dark blue, energetic-happy orange
-  const g1 = x.createLinearGradient(0, h, w, 0);
-  g1.addColorStop(0, "#1c2a5a"); g1.addColorStop(0.5, "#5a2d6e"); g1.addColorStop(1, "#ff9a3c");
-  x.fillStyle = g1; x.fillRect(0, 0, w, h);
-  x.fillStyle = "rgba(0,0,0,.25)"; x.fillRect(0, 0, w, h);
-  x.strokeStyle = "rgba(255,255,255,.12)"; x.beginPath(); x.moveTo(w / 2, 0); x.lineTo(w / 2, h); x.moveTo(0, h / 2); x.lineTo(w, h / 2); x.stroke();
-  const used = new Set(pathSongs());
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cx = w / 2, cy = h / 2;
+  // sized so the labels (just outside the sphere) always fit
+  const R = Math.min(w, h) * 0.3 * MS.zoom, D = 4;
+  const sy = Math.sin(MS.ry), cyy = Math.cos(MS.ry), sx = Math.sin(MS.rx), cxx = Math.cos(MS.rx);
+  const proj = (p) => {
+    const x1 = p[0] * cyy + p[2] * sy, z1 = -p[0] * sy + p[2] * cyy;
+    const y2 = p[1] * cxx - z1 * sx, z2 = p[1] * sx + z1 * cxx;
+    const f = D / (D - z2);
+    return { x: cx + x1 * R * f, y: cy - y2 * R * f, z: z2, f };
+  };
+  const bg = x.createRadialGradient(cx, cy, R * 0.2, cx, cy, Math.max(w, h) * 0.7);
+  bg.addColorStop(0, "#1d1840"); bg.addColorStop(1, "#07060f");
+  x.fillStyle = bg; x.fillRect(0, 0, w, h);
+  // the shell: a glow, then latitude and longitude lines
+  const glow = x.createRadialGradient(cx, cy, R * 0.6, cx, cy, R * 1.15);
+  glow.addColorStop(0, "rgba(120,110,255,0.06)"); glow.addColorStop(1, "rgba(120,110,255,0)");
+  x.fillStyle = glow; x.beginPath(); x.arc(cx, cy, R * 1.2, 0, 7); x.fill();
+  const ring = (pts) => {
+    for (let k = 0; k < pts.length - 1; k++) {
+      const a = proj(pts[k]), b = proj(pts[k + 1]);
+      x.strokeStyle = `rgba(170,170,255,${(0.05 + 0.13 * ((a.z + 1) / 2)).toFixed(3)})`;
+      x.beginPath(); x.moveTo(a.x, a.y); x.lineTo(b.x, b.y); x.stroke();
+    }
+  };
+  x.lineWidth = 1;
+  for (let lat = -60; lat <= 60; lat += 30) {
+    const la = (lat * Math.PI) / 180, pts = [];
+    for (let k = 0; k <= 48; k++) { const lo = (k / 48) * 2 * Math.PI; pts.push([Math.cos(la) * Math.cos(lo), Math.sin(la), Math.cos(la) * Math.sin(lo)]); }
+    ring(pts);
+  }
+  for (let lo = 0; lo < 180; lo += 30) {
+    const l0 = (lo * Math.PI) / 180, pts = [];
+    for (let k = 0; k <= 48; k++) { const la = (k / 48) * 2 * Math.PI; pts.push([Math.cos(la) * Math.cos(l0), Math.sin(la), Math.cos(la) * Math.sin(l0)]); }
+    ring(pts);
+  }
+  // songs, far ones first
+  const t = (performance.now() - MS.t0) / 1000;
   const playing = S.status && S.status.track_id;
-  for (const [id, e, m] of DISC.map || []) {
-    const px = e * w, py = (1 - m) * h;
-    const on = used.has(id), now = id === playing;
-    x.beginPath();
-    x.arc(px, py, now ? 7 : on ? 5 : 3, 0, 7);
-    x.fillStyle = now ? "#fff" : on ? "#ffd23f" : "rgba(255,255,255,.55)";
-    if (now || on) { x.shadowColor = now ? "#fff" : "#ffd23f"; x.shadowBlur = 12; }
-    x.fill();
+  const picked = new Set(MS.picked);
+  MS.dots = MS.data.songs.map((d) => {
+    // a gentle drift so the cloud feels alive
+    const wob = 0.012, k = d.id * 1.7;
+    const p = proj([d.pos[0] + Math.sin(t * 0.7 + k) * wob, d.pos[1] + Math.cos(t * 0.6 + k) * wob, d.pos[2] + Math.sin(t * 0.5 + k * 0.3) * wob]);
+    return { ...p, id: d.id, m: d.moods[0], moods: d.moods };
+  }).sort((a, b) => a.z - b.z);
+  for (const d of MS.dots) {
+    const col = MS.data.labels[d.m].color;
+    const on = MS.sel < 0 || picked.has(d.id) || d.m === MS.sel;
+    const now = d.id === playing;
+    const depth = (d.z + 1) / 2;
+    const r = (now ? 7 : on && MS.sel >= 0 ? 5 : 3.6) * d.f;
+    x.globalAlpha = on ? 0.35 + 0.65 * depth : 0.12;
+    x.fillStyle = now ? "#fff" : col;
+    if (now || (on && MS.sel >= 0)) { x.shadowColor = now ? "#fff" : col; x.shadowBlur = now ? 16 : 8; }
+    x.beginPath(); x.arc(d.x, d.y, r, 0, 7); x.fill();
     x.shadowBlur = 0;
   }
-  if (DISC.path.length > 1) {
-    x.strokeStyle = "rgba(255,210,63,.9)"; x.lineWidth = 3; x.lineCap = "round"; x.lineJoin = "round";
-    x.beginPath();
-    DISC.path.forEach(([px, py], i) => (i ? x.lineTo(px * w, (1 - py) * h) : x.moveTo(px * w, (1 - py) * h)));
-    x.stroke();
+  x.globalAlpha = 1;
+  // mood labels just outside the sphere
+  MS.hit = [];
+  const labs = MS.data.labels.map((l, i) => ({ ...proj(l.pos.map((v) => v * 1.13)), i, l })).sort((a, b) => a.z - b.z);
+  for (const L of labs) {
+    const depth = (L.z + 1) / 2, sel = L.i === MS.sel;
+    const size = Math.round((10 + 4 * depth) * (sel ? 1.25 : 1));
+    x.font = `${sel ? 800 : 600} ${size}px system-ui, -apple-system, sans-serif`;
+    const tw = x.measureText(L.l.name).width;
+    x.globalAlpha = sel ? 1 : 0.28 + 0.72 * depth;
+    x.fillStyle = "rgba(0,0,0,.45)";
+    x.beginPath(); x.roundRect ? x.roundRect(L.x - tw / 2 - 6, L.y - size * 0.75, tw + 12, size * 1.5, 8) : x.rect(L.x - tw / 2 - 6, L.y - size * 0.75, tw + 12, size * 1.5); x.fill();
+    x.fillStyle = sel ? "#fff" : L.l.color;
+    x.textAlign = "center"; x.textBaseline = "middle";
+    x.fillText(L.l.name, L.x, L.y);
+    if (L.z > -0.3) MS.hit.push({ i: L.i, x0: L.x - tw / 2 - 6, x1: L.x + tw / 2 + 6, y0: L.y - size * 0.75, y1: L.y + size * 0.75 });
+  }
+  x.globalAlpha = 1;
+  // what's under the pointer
+  const tip = $("mm-tip");
+  if (MS.mouse && tip) {
+    const d = nearestDot(MS.mouse[0], MS.mouse[1], 9);
+    const lab = MS.hit.find((hh) => MS.mouse[0] >= hh.x0 && MS.mouse[0] <= hh.x1 && MS.mouse[1] >= hh.y0 && MS.mouse[1] <= hh.y1);
+    c.style.cursor = d || lab ? "pointer" : "grab";
+    if (d) {
+      const tr = S.byId.get(d.id);
+      tip.hidden = false;
+      tip.innerHTML = tr ? `<b>${esc(tr.title)}</b> — ${esc(tr.artist)}<br><span>${d.moods.map((m) => esc(MS.data.labels[m].name)).join(" · ")}</span>` : "";
+      tip.style.left = Math.min(w - 220, MS.mouse[0] + 14) + "px"; tip.style.top = MS.mouse[1] + 14 + "px";
+    } else tip.hidden = true;
   }
 }
 
@@ -449,7 +567,7 @@ function initDiscover() {
   listen("sound-progress", (e) => {
     const p = e.payload;
     DISC.learned = [p.done, p.total];
-    if (S.source === "moodmap" && p.done % 10 === 0) invoke("sound_map").then((m) => { DISC.map = m; drawMood(); if ($("mm-sub")) $("mm-sub").textContent = p.done < p.total ? `Learning how your songs sound: ${p.done} of ${p.total}.` : "Every song, placed by how it feels. Draw a path and Encore DJ plays along it."; });
+    if (S.source === "moodmap" && p.done % 10 === 0) invoke("mood_sphere").then((m) => { MS.data = m; drawChips(); if ($("mm-sub")) $("mm-sub").textContent = p.done < p.total ? `Learning how your songs sound: ${p.done} of ${p.total}.` : "Every song, placed by how it feels. Drag to turn it; click a mood to make a playlist of it."; });
   });
   // lyric lines: right-click for a card
   document.addEventListener("contextmenu", (e) => {
@@ -471,7 +589,7 @@ function initDiscover() {
   };
 }
 function discoverTrackChanged(t) {
-  if (DISC.map && S.source === "moodmap") drawMood();
+  if (MS.data && S.source === "moodmap") drawMood();
   if ($("np-quality")) $("np-quality").innerHTML = badgeHtml(t);
   if (NPV.mode !== "art") npVisual();
 }

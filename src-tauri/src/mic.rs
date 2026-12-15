@@ -17,6 +17,30 @@ struct Take {
 }
 
 static TAKE: Mutex<Option<Take>> = Mutex::new(None);
+/// set while the microphone is being opened (and macOS may be asking you),
+/// so a second press waits for the first instead of asking again
+static OPENING: AtomicBool = AtomicBool::new(false);
+
+/// macOS's answer for the microphone: 0 not asked yet, 1 restricted,
+/// 2 denied, 3 allowed. Other systems always say 3.
+pub fn permission() -> i64 {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        #[link(name = "AVFoundation", kind = "framework")]
+        extern "C" {}
+        let (Some(dev), Some(nss)) = (AnyClass::get(c"AVCaptureDevice"), AnyClass::get(c"NSString")) else { return 3 };
+        // AVMediaTypeAudio is the string "soun"
+        let ty: *mut AnyObject = msg_send![nss, stringWithUTF8String: c"soun".as_ptr()];
+        let status: isize = msg_send![dev, authorizationStatusForMediaType: ty];
+        status as i64
+    }
+    #[cfg(not(target_os = "macos"))]
+    3
+}
+
+pub const DENIED: &str = "Gleam isn't allowed to use the microphone. Turn on Gleam Media Player in System Settings → Privacy & Security → Microphone, then try again.";
 
 pub fn start() -> Result<(), String> {
     start_mode(false)
@@ -37,10 +61,21 @@ pub fn latest(secs: f32) -> Option<(Vec<f32>, u32)> {
 }
 
 fn start_mode(ring: bool) -> Result<(), String> {
-    let mut slot = TAKE.lock();
-    if slot.is_some() {
+    if TAKE.lock().is_some() {
         return Ok(());
     }
+    if matches!(permission(), 1 | 2) {
+        return Err(DENIED.into());
+    }
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return Err("Waiting for the microphone. If your Mac is asking, choose Allow.".into());
+    }
+    let r = open(ring);
+    OPENING.store(false, Ordering::SeqCst);
+    r
+}
+
+fn open(ring: bool) -> Result<(), String> {
     let samples = Arc::new(Mutex::new(Vec::<f32>::new()));
     let stop = Arc::new(AtomicBool::new(false));
     let level = Arc::new(Mutex::new(0.0f32));
@@ -144,10 +179,19 @@ fn start_mode(ring: bool) -> Result<(), String> {
         }
         drop(stream);
     });
-    let rate = rx
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .map_err(|_| "The microphone didn't respond.".to_string())??;
-    *slot = Some(Take {
+    // the first time, macOS asks you before the microphone opens: wait for that
+    let rate = match rx.recv_timeout(std::time::Duration::from_secs(90)) {
+        Ok(r) => r?,
+        Err(_) => {
+            stop.store(true, Ordering::SeqCst);
+            return Err(if permission() == 3 { "The microphone didn't respond.".into() } else { DENIED.into() });
+        }
+    };
+    if permission() == 2 {
+        stop.store(true, Ordering::SeqCst);
+        return Err(DENIED.into());
+    }
+    *TAKE.lock() = Some(Take {
         samples,
         rate,
         stop,

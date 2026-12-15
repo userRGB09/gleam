@@ -10,5 +10,13 @@
         "transparent": true
       }
     ]
+  },
+  "bundle": {
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false,
+      "entitlements": "./Entitlements.plist",
+      "minimumSystemVersion": "10.15"
+    }
   }
 }

@@ -121,7 +121,7 @@ pub fn build<R: Runtime>(app: &AppHandle<R>, version: &str) -> tauri::Result<Men
         .item(&item(app, "next_viz", "Next Visualizer", Some("CmdOrCtrl+T"))?)
         .separator()
         .item(&item(app, "albumgaze", "Albumgaze", Some("CmdOrCtrl+G"))?)
-        .item(&item(app, "mood_map", "Mood Map", None)?)
+        .item(&item(app, "mood_map", "Mood Sphere", None)?)
         .item(&item(app, "videos", "Videos", None)?)
         .item(&item(app, "rewind", "Gleam Rewind", None)?)
         .item(&item(app, "more_viz", "More Visualizers…", None)?)

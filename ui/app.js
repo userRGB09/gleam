@@ -366,6 +366,7 @@ async function pollStatus() {
       if (!S.seeking) $("seek").value = st.duration ? Math.round((st.position / st.duration) * 1000) : 0;
     }
     if (st.error) $("status-left").textContent = st.error;
+    mixTick(st);
     if (st.track_id !== S.lastTrack) {
       S.lastTrack = st.track_id;
       onTrackChanged(t);
@@ -596,6 +597,9 @@ function fillSettings() {
   document.querySelectorAll('input[name=skin]').forEach((r) => (r.checked = r.value === draft.skin));
   $("set-org-folder").textContent = draft.organize_folder;
   $("set-acoustid").value = draft.acoustid_user_key || "";
+  $("set-discogs").value = draft.discogs_token || "";
+  $("set-genius").value = draft.genius_token || "";
+  $("set-findvid").checked = draft.find_videos !== false;
   $("set-xf").value = draft.crossfade || 0;
   $("set-xf-v").textContent = draft.crossfade ? `${draft.crossfade} s` : "Off";
   $("set-xf").oninput = (e) => { draft.crossfade = +e.target.value; $("set-xf-v").textContent = draft.crossfade ? `${draft.crossfade} s` : "Off"; };
@@ -674,6 +678,9 @@ function wire() {
   $("set-cancel").onclick = () => { $("settings").hidden = true; applySkin(S.settings.skin); if (S.settings.theme) applyTheme(S.settings.theme); };
   $("set-save").onclick = async () => {
     draft.acoustid_user_key = $("set-acoustid").value.trim();
+    draft.discogs_token = $("set-discogs").value.trim();
+    draft.genius_token = $("set-genius").value.trim();
+    draft.find_videos = $("set-findvid").checked;
     await invoke("save_settings", { settings: draft });
     S.settings = draft;
     $("settings").hidden = true;
@@ -711,6 +718,8 @@ async function main() {
   initDiscover();
   initEncore();
   initOnline();
+  initDjMix();
+  initVidPick();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 
@@ -738,7 +747,10 @@ async function main() {
   listen("tauri://drag-drop", (e) => {
     document.body.classList.remove("drop-glow");
     const paths = (e.payload && e.payload.paths) || [];
-    if (paths.length) invoke("add_music", { paths });
+    const viz = paths.filter((p) => /\.(milk|frag|glsl|gleamviz|zip|pack)$/i.test(p));
+    const music = paths.filter((p) => !viz.includes(p));
+    if (viz.length) installVizPaths(viz);
+    if (music.length) invoke("add_music", { paths: music });
   });
 
   wireFeatures();

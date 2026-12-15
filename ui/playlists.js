@@ -231,7 +231,7 @@ async function renderPlaylist(el) {
       <span class="grow"></span>
       <div class="pl-actions">
         <button class="obtn" id="pl-play">Play</button>
-        <button class="sbtn" id="pl-mixplay" title="Play with DJ transitions between songs">Play as Mix</button>
+        <button class="sbtn dj-go-btn" id="pl-mixplay" title="Encore DJ mixes this playlist: on the beat, in key, phrase by phrase">Mix with Encore DJ</button>
         <button class="sbtn" id="pl-mixedit">Edit Mix…</button>
         <button class="sbtn" id="pl-reorder" title="Order the songs so tempo and key flow">Smart Reorder</button>
         ${v.smart ? `<button class="sbtn" id="pl-rules-btn">Edit Rules…</button>` : ""}
@@ -245,7 +245,7 @@ async function renderPlaylist(el) {
       }).join("")}</tbody></table>`
       : `<div class="empty-state"><div class="es-title">Empty playlist</div><p>${v.smart ? "No songs match these rules yet." : "Drag songs here from your library, or right-click songs and choose Add to Playlist."}</p></div>`}`;
   $("pl-play").onclick = () => invoke("playlist_play", { id, start: 0, mix: false }).catch((e) => setStatus(String(e)));
-  $("pl-mixplay").onclick = () => invoke("playlist_play", { id, start: 0, mix: true }).catch((e) => setStatus(String(e)));
+  $("pl-mixplay").onclick = () => openDjGo(id);
   $("pl-mixedit").onclick = () => openMix(id);
   $("pl-reorder").onclick = () => smartReorder(id);
   if ($("pl-rules-btn")) $("pl-rules-btn").onclick = () => openPlaylistDialog(PL.list.find((p) => p.id === id));
@@ -313,7 +313,7 @@ async function removeFromPlaylist(id, trackIds) {
 // ------------------------------------------------------------ Mix editor
 async function openMix(id) {
   $("mix").hidden = false;
-  PL.mix = { id, pos: 1, view: null, waves: {} };
+  PL.mix = { id, pos: 1, view: null, waves: {}, grids: {} };
   await refreshMix();
 }
 
@@ -360,20 +360,31 @@ async function drawMixEditor() {
   const tempoNote = p && p.bpm_in > 0
     ? `Beatmatched only during the blend: ${tb.title} is nudged ${Math.abs((ratio - 1) * 100).toFixed(1)}% to ${aa.bpm.toFixed(1)} BPM${half}, then eases back to its own tempo.`
     : aa && ab ? `Tempos too far apart to beatmatch (${aa.bpm.toFixed(0)} and ${ab.bpm.toFixed(0)} BPM): a clean blend instead.` : "Analyze both songs to see beats and beatmatch them.";
+  // the close readings: every beat, phrases, singing, cue points
+  for (const tid of [A.track_id, B.track_id]) {
+    if (!(tid in m.grids)) {
+      m.grids[tid] = null;
+      invoke("mix_grid", { id: tid }).then((g) => { m.grids[tid] = g; if (PL.mix === m) { m.waves = {}; refreshMix(); } }).catch(() => {});
+    }
+  }
+  const ga = m.grids[A.track_id], gb = m.grids[B.track_id];
   const kd = aa && ab ? keyDist(aa.key, ab.key) : 5;
   const keyNote = aa && ab ? `Keys ${aa.key} → ${ab.key}: ${kd === 0 ? "same key" : kd === 1 ? "neighbours, they blend" : kd === 2 ? "an energy lift" : "they clash, keep the blend short"}.` : "";
   const barsNow = set.bars || (p ? Math.round(p.fade / barA) : 8);
   const presetNow = set.custom ? "Custom" : set.preset || "Auto";
+  const legend = `<div class="mix-legend"><span><i class="lg-bar"></i>bars</span><span><i class="lg-phrase"></i>phrases</span><span><i class="lg-vox"></i>singing${ga && ga.vocals_from === "estimated" ? " (estimated)" : ""}</span><span><i class="lg-cue"></i>cue points</span><span class="muted">Drag to move; snaps to bars (hold Alt for beats)</span></div>`;
+  const why = p && p.why ? p.why : "";
   box.innerHTML = `<h3>${esc(ta.title)} <span class="muted">→</span> ${esc(tb.title)}</h3>
-    <div class="mix-note">${esc(tempoNote)} ${esc(keyNote)}</div>
+    ${why ? `<div class="mix-why">${why.split(" · ").map((x, k) => k === 0 ? `<b>${esc(x)}</b>` : `<span>${esc(x)}</span>`).join("")}</div>` : `<div class="mix-note">${esc(tempoNote)} ${esc(keyNote)}</div>`}
+    ${ga && gb ? "" : `<div class="mix-note">Reading both songs closely (beats, phrases, singing)…</div>`}
     <div class="lanes" id="lanes">
       <div class="lane" id="lane-a"><span class="tag">${esc(ta.title)} (out)</span><canvas></canvas></div>
       <div class="lane in" id="lane-b" title="Drag to choose where the new song comes in"><span class="tag">${esc(tb.title)} (in)</span><canvas></canvas></div>
       <div class="blend" id="blend" title="Drag to move the blend"></div>
-    </div>
+    </div>${legend}
     <div class="mix-row"><span class="lbl">Length</span><div class="seg" id="mix-bars">${[2, 4, 8, 16].map((b) => `<button data-b="${b}" class="${barsNow === b ? "on" : ""}">${b} bars</button>`).join("")}</div>
       <button class="sbtn" id="mix-preview">▶ Preview</button><button class="sbtn" id="mix-reset">Reset</button></div>
-    <div class="mix-row"><span class="lbl">Style</span><div class="seg" id="mix-presets">${["Auto", "Smooth", "Fade", "Rise", "Filter", "Echo Out", "Bass Swap", "Cut", "Custom"].map((n) => `<button data-p="${n}" class="${presetNow === n ? "on" : ""}">${n}</button>`).join("")}</div></div>
+    <div class="mix-row"><span class="lbl">Style</span><div class="seg" id="mix-presets">${["Auto", "Smooth", "Bass Swap", "Vocal Blend", "Drop Swap", "Cut", "Echo Out", "Filter", "Rise", "Fade", "Custom"].map((n) => `<button data-p="${n}" class="${presetNow === n ? "on" : ""}">${n}</button>`).join("")}</div></div>
     <div id="mix-custom"></div>`;
   // presets
   box.querySelectorAll("#mix-presets button").forEach((b) => (b.onclick = async () => {
@@ -401,19 +412,35 @@ async function drawMixEditor() {
   }
   const { wa, wb } = m.waves[key];
   const toX = (t, w) => ((t - t0) / (t1 - t0)) * w;
-  const draw = (lane, wave, beats, offset) => {
+  const draw = (lane, wave, beats, offset, voxes, cues) => {
     const c = lane.querySelector("canvas");
     const w = lane.clientWidth, h = lane.clientHeight, dpr = devicePixelRatio || 1;
     c.width = w * dpr; c.height = h * dpr;
     const ctx = c.getContext("2d");
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
-    // beat grid: bars bright, beats faint
-    for (const [t, isBar] of beats) {
+    // singing, as a band along the top
+    for (const [x0s, x1s] of voxes || []) {
+      const xa = Math.max(0, toX(x0s, w)), xb = Math.min(w, toX(x1s, w));
+      ctx.fillStyle = "rgba(186,120,255,.28)";
+      ctx.fillRect(xa, 0, Math.max(1, xb - xa), h);
+      ctx.fillStyle = "rgba(186,120,255,.9)";
+      ctx.fillRect(xa, 0, Math.max(1, xb - xa), 3);
+    }
+    // beat grid: phrases brightest, bars bright, beats faint
+    for (const [t, isBar, isPhrase] of beats) {
       const x = toX(t, w) + (offset || 0);
       if (x < 0 || x > w) continue;
-      ctx.fillStyle = isBar ? "rgba(255,255,255,.35)" : "rgba(255,255,255,.1)";
-      ctx.fillRect(Math.round(x), 0, 1, h);
+      ctx.fillStyle = isPhrase ? "rgba(255,214,90,.8)" : isBar ? "rgba(255,255,255,.35)" : "rgba(255,255,255,.1)";
+      ctx.fillRect(Math.round(x), 0, isPhrase ? 2 : 1, h);
+    }
+    // cue points
+    ctx.font = "9px system-ui, sans-serif";
+    for (const [t, kind] of cues || []) {
+      const x = toX(t, w);
+      ctx.fillStyle = kind === "drop" ? "#ff5a5a" : kind === "outro" || kind === "intro" || kind === "start" ? "#4fd18b" : "#ffd65a";
+      ctx.beginPath(); ctx.moveTo(x, h); ctx.lineTo(x - 5, h - 8); ctx.lineTo(x + 5, h - 8); ctx.fill();
+      ctx.fillText(kind, x + 6, h - 2);
     }
     if (!wave) return;
     const n = wave.peaks.length;
@@ -426,14 +453,26 @@ async function drawMixEditor() {
     }
   };
   const gridA = [], gridB = [];
-  if (aa) for (let t = aa.downbeat / 1000, k = 0; t < t1; t += beatA, k++) if (t >= t0) gridA.push([t, k % 4 === 0]);
-  if (ab) {
+  const mapB = (tb2) => p.out_at + (tb2 - p.in_at) / ratio;
+  if (ga) {
+    const barSet = new Set(ga.bars.map((x) => x.toFixed(3))), ph = new Set(ga.phrases.map((k) => ga.bars[k] && ga.bars[k].toFixed(3)));
+    for (const t of ga.beats) if (t >= t0 && t <= t1) gridA.push([t, barSet.has(t.toFixed(3)), ph.has(t.toFixed(3))]);
+  } else if (aa) for (let t = aa.downbeat / 1000, k = 0; t < t1; t += beatA, k++) if (t >= t0) gridA.push([t, k % 4 === 0]);
+  if (gb) {
+    const barSet = new Set(gb.bars.map((x) => x.toFixed(3))), ph = new Set(gb.phrases.map((k) => gb.bars[k] && gb.bars[k].toFixed(3)));
+    for (const t of gb.beats) if (t >= bFrom && t <= bTo) gridB.push([mapB(t), barSet.has(t.toFixed(3)), ph.has(t.toFixed(3))]);
+  } else if (ab) {
     const beatB = 60 / ab.bpm;
-    for (let tb2 = ab.downbeat / 1000, k = 0; tb2 < bTo; tb2 += beatB, k++) if (tb2 >= bFrom) gridB.push([p.out_at + (tb2 - p.in_at) / ratio, k % 4 === 0]);
+    for (let tb2 = ab.downbeat / 1000, k = 0; tb2 < bTo; tb2 += beatB, k++) if (tb2 >= bFrom) gridB.push([mapB(tb2), k % 4 === 0]);
   }
+  // singing and cue points, in the outgoing song's time
+  const vox = (g, map, from, to) => g ? g.bars.map((b, k) => [map(b), map(g.bars[k + 1] || b + 2), g.vocal[k]]).filter(([x, y, v]) => v >= 0.4 && y >= from && x <= to) : [];
+  const voxA = vox(ga, (t) => t, t0, t1), voxB = vox(gb, mapB, t0, t1);
+  const cuesA = ga ? ga.cue_out.map((c) => [c.at, c.kind]).filter(([t]) => t >= t0 && t <= t1) : [];
+  const cuesB = gb ? gb.cue_in.map((c) => [mapB(c.at), c.kind]).filter(([t]) => t >= t0 && t <= t1) : [];
   const laneA = $("lane-a"), laneB = $("lane-b");
-  draw(laneA, wa, gridA);
-  draw(laneB, wb, gridB);
+  draw(laneA, wa, gridA, 0, voxA, cuesA);
+  draw(laneB, wb, gridB, 0, voxB, cuesB);
   const blend = $("blend");
   const placeBlend = (outAt) => {
     const w = laneA.clientWidth;
@@ -450,7 +489,9 @@ async function drawMixEditor() {
     blend.onpointermove = (ev) => {
       const dt = ((ev.clientX - x0) / w) * (t1 - t0);
       outAt = start + dt;
-      if (aa) outAt = aa.downbeat / 1000 + Math.round((outAt - aa.downbeat / 1000) / barA) * barA;
+      const snapList = ga ? (ev.altKey ? ga.beats : ga.bars) : null;
+      if (snapList) outAt = snapList.reduce((b, x) => (Math.abs(x - outAt) < Math.abs(b - outAt) ? x : b), snapList[0]);
+      else if (aa) outAt = aa.downbeat / 1000 + Math.round((outAt - aa.downbeat / 1000) / barA) * barA;
       outAt = Math.max(1, Math.min(ta.duration - p.fade - 0.5, outAt));
       placeBlend(outAt);
     };
@@ -468,7 +509,9 @@ async function drawMixEditor() {
     laneB.onpointermove = (ev) => {
       const dx = ev.clientX - x0;
       inAt = start - (dx / w) * (t1 - t0) * ratio;
-      if (ab) {
+      const snapB = gb ? (ev.altKey ? gb.beats : gb.bars) : null;
+      if (snapB) inAt = snapB.reduce((b, x) => (Math.abs(x - inAt) < Math.abs(b - inAt) ? x : b), snapB[0]);
+      else if (ab) {
         const barB = 240 / ab.bpm;
         inAt = ab.downbeat / 1000 + Math.round((inAt - ab.downbeat / 1000) / barB) * barB;
       }
@@ -534,7 +577,10 @@ async function saveMix(set, quiet) {
 
 function wireMix() {
   $("mix-close").onclick = () => { $("mix").hidden = true; PL.mix = null; };
-  $("mix-play").onclick = () => { invoke("playlist_play", { id: PL.mix.id, start: 0, mix: true }); };
+  $("mix-play").onclick = async () => {
+    const id = PL.mix.id;
+    try { drawMixCard(await invoke("dj_mix_playlist", { id, order: "yours", first: null, talk: false })); } catch (e) { setStatus(String(e)); }
+  };
   $("mix-reorder").onclick = async () => { await smartReorder(PL.mix.id); PL.mix.waves = {}; refreshMix(); };
 }
 

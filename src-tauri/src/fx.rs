@@ -750,9 +750,29 @@ pub struct DeckCurves {
     pub high: Curve,
     pub lp: Curve,
     pub hp: Curve,
+    /// the singer and everything else, apart (0..1); works when the song's
+    /// vocals have been separated (Sing), and is ignored otherwise
+    #[serde(default = "full")]
+    pub vox: Curve,
+    #[serde(default = "full")]
+    pub inst: Curve,
+}
+
+fn full() -> Curve {
+    Curve::hold(1.0)
 }
 
 impl DeckCurves {
+    /// Plain curves: this level, flat EQ, filters open.
+    pub fn flat(vol: Curve) -> DeckCurves {
+        DeckCurves { vol, low: Curve::hold(0.0), mid: Curve::hold(0.0), high: Curve::hold(0.0), lp: Curve::hold(20000.0), hp: Curve::hold(20.0), vox: full(), inst: full() }
+    }
+
+    /// Whether it moves the singer apart from the band.
+    pub fn uses_vocals(&self) -> bool {
+        self.vox != full() || self.inst != full()
+    }
+
     pub fn at(&self, t: f32) -> (f32, DeckTone) {
         (
             self.vol.at(t).clamp(0.0, 1.5),
@@ -783,23 +803,18 @@ const KILL: f32 = -30.0;
 
 pub const TRANSITIONS: &[&str] = &[
     "Smooth",
-    "Fade",
-    "Rise",
-    "Filter",
-    "Echo Out",
     "Bass Swap",
+    "Vocal Blend",
+    "Drop Swap",
     "Cut",
+    "Echo Out",
+    "Filter",
+    "Rise",
+    "Fade",
 ];
 
 pub fn transition(name: &str) -> Transition {
-    let flat = |vol: Curve| DeckCurves {
-        vol,
-        low: Curve::hold(0.0),
-        mid: Curve::hold(0.0),
-        high: Curve::hold(0.0),
-        lp: Curve::hold(20000.0),
-        hp: Curve::hold(20.0),
-    };
+    let flat = DeckCurves::flat;
     let none = Curve::hold(0.0);
     match name {
         "Fade" => Transition {

@@ -45,6 +45,16 @@ pub struct Settings {
     /// the look: Classic White, SunMetal, or a custom theme
     pub theme: serde_json::Value,
     pub custom_themes: Vec<serde_json::Value>,
+    /// look for music videos for songs you add, and offer three to pick from
+    pub find_videos: bool,
+    /// songs added from this time on (unix seconds) are looked for; set the
+    /// first time, so a whole existing library isn't searched at once
+    pub videos_since: i64,
+    /// how Encore DJ mixes: "smooth" (long blends), "balanced" or "quick"
+    pub dj_feel: String,
+    /// optional free tokens that add more credits (Discogs search, Genius)
+    pub discogs_token: String,
+    pub genius_token: String,
 }
 
 pub const VERSION: u32 = 2;
@@ -84,6 +94,11 @@ impl Default for Settings {
             voice_fx: crate::fx::preset("Announcer"),
             theme: serde_json::Value::Null,
             custom_themes: Vec::new(),
+            dj_feel: "balanced".into(),
+            find_videos: true,
+            videos_since: 0,
+            discogs_token: String::new(),
+            genius_token: String::new(),
             skin: "classic".into(),
             visualizer: "bars".into(),
             volume: 0.8,

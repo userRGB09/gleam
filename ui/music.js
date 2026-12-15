@@ -102,7 +102,7 @@ async function drawPractice() {
   const id = S.status && S.status.track_id;
   const fmtT = (t) => (t == null ? "—" : fmt(t));
   p.innerHTML = `<div class="tool-head"><h3>Practice</h3></div>
-    <div class="chord-now"><span class="muted small">Chord</span><b id="chord-cur">…</b><span class="muted small">Next</span><b id="chord-next" class="next"></b></div>
+    <div class="chord-now"><span class="muted small">Chord</span><b id="chord-cur">…</b><span class="muted small">Next</span><b id="chord-next" class="next"></b></div><div class="chord-strip" id="chord-strip"></div>
     <div class="prac-row"><span>Loop</span><button class="sbtn" id="pr-a">Set A (${fmtT(PRACTICE.a)})</button><button class="sbtn" id="pr-b">Set B (${fmtT(PRACTICE.b)})</button><button class="sbtn" id="pr-clear">Clear</button></div>
     <div class="prac-row"><span>Speed</span><input type="range" id="pr-speed" min="50" max="100" step="5" value="${Math.round(NP.sing.speed * 100)}"><b id="pr-speed-v">${Math.round(NP.sing.speed * 100)}%</b></div>
     <div class="prac-row"><span>Play along</span><select id="pr-mute"><option value="-1">Hear everything</option>${(STEMS.info ? STEMS.info.parts : [["vocals", "Vocals"], ["bass", "Bass"]]).map(([k, n], i) => `<option value="${i}">Mute the ${esc(n.toLowerCase())}</option>`).join("")}<option value="drums">Mute the whole drum kit</option></select></div>
@@ -125,7 +125,14 @@ async function drawPractice() {
     PRACTICE.chordsFor = id;
     PRACTICE.chords = [];
     $("chord-cur").textContent = "Listening…";
-    PRACTICE.chords = await invoke("chords_for", { id }).catch(() => []);
+    try {
+      PRACTICE.chords = await invoke("chords_for", { id });
+      if (!PRACTICE.chords.some((c) => c.name !== "N") && $("chord-cur")) $("chord-cur").textContent = "No chords heard";
+    } catch (e) {
+      PRACTICE.chordsFor = null;
+      if ($("chord-cur")) $("chord-cur").textContent = "—";
+      setStatus(`Couldn't find the chords: ${e}`);
+    }
   }
 }
 
@@ -140,6 +147,11 @@ function tickPractice() {
     if ($("chord-cur")) {
       $("chord-cur").textContent = cur ? (cur.name === "N" ? "—" : cur.name) : "—";
       $("chord-next").textContent = next ? next.name : "";
+    }
+    const strip = $("chord-strip");
+    if (strip) {
+      const ahead = PRACTICE.chords.slice(Math.max(0, i), i + 9).filter((c) => c.name !== "N");
+      strip.innerHTML = ahead.map((c, k) => `<span class="${k === 0 && c === cur ? "now" : ""}" style="flex:${Math.max(0.6, Math.min(4, c.end - c.start))}">${esc(c.name)}</span>`).join("");
     }
   }
 }
@@ -161,27 +173,38 @@ async function drawCredits(edit) {
     $("cr-add").onclick = () => { $("cr-rows").insertAdjacentHTML("beforeend", crRow({ role: "", name: "" })); wireCr(); };
     $("cr-cancel").onclick = () => drawCredits(false);
     $("cr-save").onclick = async () => {
-      const list = [...$("cr-rows").querySelectorAll(".cr-row")].map((r) => ({ role: r.querySelector(".cr-role").value.trim() || "Credit", name: r.querySelector(".cr-name").value.trim() }));
+      const list = [...$("cr-rows").querySelectorAll(".cr-row")].map((r) => {
+        const role = r.querySelector(".cr-role").value.trim() || "Credit", name = r.querySelector(".cr-name").value.trim();
+        // a credit you didn't change keeps the page it came from
+        const same = role === r.dataset.role && name === r.dataset.name;
+        return { role, name, source: same ? r.dataset.src || "" : "", url: same ? r.dataset.url || "" : "" };
+      });
       await invoke("save_credits", { id, credits: list });
       drawCredits(false);
     };
     wireCr();
     return;
   }
-  // group by role: "Guitar — A, B"
+  // group by role: "Guitar — A, B", each name linked to where it's written
   const groups = [];
   for (const r of rows) {
     const g = groups.find((x) => x.role === r.role);
-    g ? g.names.push(r.name) : groups.push({ role: r.role, names: [r.name] });
+    g ? g.people.push(r) : groups.push({ role: r.role, people: [r] });
   }
-  p.innerHTML = `<div class="tool-head"><h3>Credits</h3><span class="muted small">${c.source === "musicbrainz" ? "From MusicBrainz" : c.source === "edited" ? "Edited by you" : ""}</span></div>
-    ${groups.length ? `<dl class="credits">${groups.map((g) => `<dt>${esc(g.role)}</dt><dd>${g.names.map(esc).join(", ")}</dd>`).join("")}</dl>` : `<p class="small muted">No credits found for this song yet. Add who sang, played and wrote it with Edit.</p>`}
-    <div class="tool-foot"><button class="sbtn" id="cr-edit">Edit</button></div>`;
+  const mark = { MusicBrainz: "MB", Discogs: "DC", Genius: "G" };
+  const person = (r) => r.url ? `<a href="#" class="cr-link" data-url="${esc(r.url)}" title="From ${esc(r.source)}">${esc(r.name)}<sup class="cr-src cr-${esc((r.source || "").toLowerCase())}">${mark[r.source] || ""}</sup></a>` : esc(r.name);
+  const srcs = (c.sources || []).map((s) => `<a href="#" class="cr-link" data-url="${esc(s.url)}">${esc(s.name)} ↗</a>`).join("");
+  p.innerHTML = `<div class="tool-head"><h3>Credits</h3><span class="muted small">${c.source === "edited" ? "Edited by you" : rows.length ? "From the music databases" : ""}</span></div>
+    ${groups.length ? `<dl class="credits">${groups.map((g) => `<dt>${esc(g.role)}</dt><dd>${g.people.map(person).join(", ")}</dd>`).join("")}</dl>` : `<p class="small muted">MusicBrainz and Discogs don't list credits for this song yet. You can add who sang, played and wrote it with Edit${c.source === "auto" ? "" : ""}. For more songs, add a free Discogs or Genius token in Settings.</p>`}
+    ${srcs ? `<div class="cr-sources"><span class="muted small">Sources</span>${srcs}</div>` : ""}
+    <div class="tool-foot"><button class="sbtn" id="cr-edit">Edit</button><button class="sbtn" id="cr-again" title="Look this song up again">Look Up Again</button></div>`;
   $("cr-edit").onclick = () => drawCredits(true);
+  $("cr-again").onclick = async () => { await invoke("credits_forget", { id }); drawCredits(false); };
+  p.querySelectorAll(".cr-link").forEach((a) => (a.onclick = (e) => { e.preventDefault(); invoke("open_url", { url: a.dataset.url }); }));
 }
 const CR_ROLES = ["Vocals", "Backing Vocals", "Guitar", "Bass", "Drums", "Keyboards", "Piano", "Synthesizer", "Strings", "Horns", "Percussion", "Programming", "Songwriter", "Composer", "Lyricist", "Producer", "Mixing", "Mastering", "Engineer"];
 function crRow(r) {
-  return `<div class="cr-row"><input class="cr-role" list="cr-roles" value="${esc(r.role)}" placeholder="Instrument or role"><input class="cr-name" value="${esc(r.name)}" placeholder="Name"><button class="mini-b" data-rm title="Remove">✕</button></div>`;
+  return `<div class="cr-row" data-role="${esc(r.role)}" data-name="${esc(r.name)}" data-src="${esc(r.source || "")}" data-url="${esc(r.url || "")}"><input class="cr-role" list="cr-roles" value="${esc(r.role)}" placeholder="Instrument or role"><input class="cr-name" value="${esc(r.name)}" placeholder="Name"><button class="mini-b" data-rm title="Remove">✕</button></div>`;
 }
 function wireCr() {
   if (!$("cr-roles")) document.body.insertAdjacentHTML("beforeend", `<datalist id="cr-roles">${CR_ROLES.map((r) => `<option value="${r}">`).join("")}</datalist>`);
@@ -299,20 +322,45 @@ const KAR = { on: false, melody: [], hist: [], hits: 0, total: 0, timer: 0 };
 async function karStart() {
   const id = S.status && S.status.track_id;
   if (id == null) return setStatus("Play a song first.");
-  try {
-    KAR.melody = await invoke("karaoke_start", { id });
-  } catch (e) {
-    if (String(e) === "preparing") { setStatus("Getting the song's melody ready… try Score Me again in a moment."); return; }
-    setStatus(String(e));
-    return;
-  }
-  KAR.on = true; KAR.hist = []; KAR.hits = 0; KAR.total = 0;
+  if (KAR.waiting) return;
+  KAR.waiting = id;
   $("kar").hidden = false;
+  $("kar-msg").textContent = "Getting ready…";
+  // Sing separates the singer first (once per song); wait for it here
+  // instead of asking you to press again
+  for (let tries = 0; ; tries++) {
+    try {
+      KAR.melody = await invoke("karaoke_start", { id });
+      break;
+    } catch (e) {
+      const m = String(e);
+      if (KAR.waiting !== id || (S.status && S.status.track_id !== id)) { KAR.waiting = 0; return; }
+      if (m === "preparing" && tries < 200) {
+        $("kar-msg").textContent = "Learning the song's melody… (about a minute the first time)";
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      if (m.startsWith("Waiting for the microphone") && tries < 60) {
+        $("kar-msg").textContent = m;
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      KAR.waiting = 0;
+      $("kar-msg").innerHTML = esc(m) + (m.includes("Privacy") ? ` <a href="#" id="kar-priv">Open Settings</a>` : "");
+      if ($("kar-priv")) $("kar-priv").onclick = (ev) => { ev.preventDefault(); invoke("open_privacy", { what: "microphone" }); };
+      setStatus(m);
+      return;
+    }
+  }
+  KAR.waiting = 0;
+  $("kar-msg").textContent = "Sing along! Your notes show in gold.";
+  KAR.on = true; KAR.hist = []; KAR.hits = 0; KAR.total = 0;
   KAR.timer = setInterval(karTick, 60);
 }
 
 function karStop() {
   KAR.on = false;
+  KAR.waiting = 0;
   clearInterval(KAR.timer);
   invoke("karaoke_stop");
   if (KAR.total > 20) $("kar-msg").textContent = karVerdict();

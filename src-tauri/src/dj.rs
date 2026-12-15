@@ -10,8 +10,8 @@ use rustfft::{num_complex::Complex, FftPlanner};
 use std::path::Path;
 
 pub const SR: f32 = 22050.0;
-const HOP: usize = 512;
-const NFFT: usize = 2048;
+pub(crate) const HOP: usize = 512;
+pub(crate) const NFFT: usize = 2048;
 
 // ------------------------------------------------------------------ decoding
 
@@ -130,7 +130,7 @@ fn hann(n: usize) -> Vec<f32> {
 }
 
 /// Magnitude spectrogram, frames centred like librosa (reflect padding).
-fn stft(y: &[f32], nfft: usize, hop: usize) -> Vec<Vec<f32>> {
+pub(crate) fn stft(y: &[f32], nfft: usize, hop: usize) -> Vec<Vec<f32>> {
     let pad = nfft / 2;
     let get = |i: isize| -> f32 {
         let n = y.len() as isize;
@@ -200,7 +200,7 @@ fn mel_bank(bands: usize, nfft: usize) -> Vec<(usize, Vec<f32>)> {
         .collect()
 }
 
-fn median(v: &[f32]) -> f32 {
+pub(crate) fn median(v: &[f32]) -> f32 {
     if v.is_empty() {
         return 0.0;
     }
@@ -227,7 +227,7 @@ fn corr(a: &[f32], b: &[f32]) -> f32 {
 // ----------------------------------------------------------------- tempo
 
 /// librosa-style onset strength: positive change in log-mel energy.
-fn onset_strength(spec: &[Vec<f32>]) -> Vec<f32> {
+pub(crate) fn onset_strength(spec: &[Vec<f32>]) -> Vec<f32> {
     let bank = mel_bank(64, NFFT);
     let mel: Vec<Vec<f32>> = spec
         .iter()
@@ -267,13 +267,13 @@ fn onset_strength(spec: &[Vec<f32>]) -> Vec<f32> {
     on
 }
 
-fn frames_per_sec() -> f32 {
+pub(crate) fn frames_per_sec() -> f32 {
     SR / HOP as f32
 }
 
 /// Global tempo from the onset autocorrelation, weighted toward 120 BPM the
 /// way librosa's prior does (one octave either side).
-fn estimate_period(on: &[f32]) -> f32 {
+pub(crate) fn estimate_period(on: &[f32]) -> f32 {
     let fps = frames_per_sec();
     let n = on.len();
     let mean = on.iter().sum::<f32>() / n.max(1) as f32;
@@ -326,7 +326,7 @@ fn estimate_period(on: &[f32]) -> f32 {
 }
 
 /// Ellis dynamic-programming beat tracker (what librosa.beat.beat_track uses).
-fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
+pub(crate) fn track_beats(on: &[f32], period: f32) -> Vec<usize> {
     let n = on.len();
     if n < 4 || period < 1.0 {
         return Vec::new();

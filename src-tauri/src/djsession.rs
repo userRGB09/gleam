@@ -824,14 +824,9 @@ impl Dj {
         t: &Track,
         have: &mut HashMap<String, Analysis>,
     ) {
-        if have.contains_key(&t.path) {
-            return;
-        }
-        if let Ok((a, fp)) = crate::dj::analyze_file(Path::new(&t.path)) {
-            let bytes: Vec<u8> = fp.iter().flat_map(|w| w.to_le_bytes()).collect();
-            let _ = db::put_analysis(&db.lock(), &t.path, &a, Some(&bytes));
-            have.insert(t.path.clone(), a);
-        }
+        // the analysis, and the close reading (beats, phrases, singing)
+        // that transitions are planned from
+        let _ = crate::mixsession::prepare(db, t, have);
     }
 
     pub fn start(&self, db: &Mutex<rusqlite::Connection>, player: &Player) -> Result<(), String> {
@@ -1045,7 +1040,9 @@ impl Dj {
             preset: "Auto".into(),
             ..Default::default()
         };
-        if let (Some(x), Some(y)) = (aa, ab) {
+        // with both songs read closely, the planner picks the style itself
+        let read = crate::djgrid::cached(&a.path).is_some() && crate::djgrid::cached(&b.path).is_some();
+        if let (false, Some(x), Some(y)) = (read, aa, ab) {
             let matched = tempo_ratio(x.bpm, y.bpm).is_some();
             set.preset = if !matched {
                 "Auto".into()

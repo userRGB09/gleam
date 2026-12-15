@@ -416,7 +416,7 @@ fn cache_key(path: &str) -> String {
     let meta = std::fs::metadata(path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let mtime = crate::library::mtime_of(Path::new(path));
-    format!("{:08x}-{size}-{mtime}", crate::dj::enc_hash(path))
+    format!("{:08x}-{size}-{mtime}-t", crate::dj::enc_hash(path))
 }
 
 /// Separated vocals from the cache (stereo, 44.1 kHz), if made before.

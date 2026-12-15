@@ -1578,6 +1578,7 @@ dependencies = [
  "lofty",
  "mp3lame-encoder",
  "notify",
+ "objc2",
  "ort",
  "parking_lot",
  "rand",

@@ -14,7 +14,7 @@ pub const CONTACT: &str = "https://github.com/userRGB09/gleam";
 /// The app key Seventh registered with AcoustID, set when Gleam is built.
 pub const ACOUSTID_APP_KEY: Option<&str> = option_env!("ACOUSTID_KEY");
 
-fn base(var: &str, default: &str) -> String {
+pub fn base(var: &str, default: &str) -> String {
     // tests point these at a local stand-in server
     std::env::var(var).unwrap_or_else(|_| default.to_string())
 }
@@ -23,6 +23,7 @@ pub struct Net {
     agent: ureq::Agent,
     last_mb: Mutex<Instant>,
     last_acoustid: Mutex<Instant>,
+    last_other: Mutex<Instant>,
 }
 
 impl Default for Net {
@@ -38,7 +39,7 @@ impl Net {
             .timeout(Duration::from_secs(30))
             .build();
         let long_ago = Instant::now() - Duration::from_secs(10);
-        Net { agent, last_mb: Mutex::new(long_ago), last_acoustid: Mutex::new(long_ago) }
+        Net { agent, last_mb: Mutex::new(long_ago), last_acoustid: Mutex::new(long_ago), last_other: Mutex::new(long_ago) }
     }
 
     fn wait(slot: &Mutex<Instant>, gap: Duration) {
@@ -74,6 +75,35 @@ impl Net {
         let mut out = Vec::new();
         use std::io::Read;
         r.into_reader().take(20 << 20).read_to_end(&mut out).map_err(|e| e.to_string())?;
+        Ok(out)
+    }
+
+    /// GET any JSON document (Discogs, Genius, ...) at most about twice a
+    /// second, with optional extra headers. 404 gives Ok(None).
+    pub fn get_json(&self, url: &str, headers: &[(&str, &str)]) -> Result<Option<Value>, String> {
+        Self::wait(&self.last_other, Duration::from_millis(600));
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        match req.call() {
+            Ok(r) => r.into_json::<Value>().map(Some).map_err(|e| e.to_string()),
+            Err(ureq::Error::Status(404, _)) => Ok(None),
+            Err(e) => Err(friendly(e)),
+        }
+    }
+
+    /// GET a web page as text (at most 8 MB).
+    pub fn get_text(&self, url: &str, headers: &[(&str, &str)]) -> Result<String, String> {
+        Self::wait(&self.last_other, Duration::from_millis(600));
+        let mut req = self.agent.get(url);
+        for (k, v) in headers {
+            req = req.set(k, v);
+        }
+        let r = req.call().map_err(friendly)?;
+        let mut out = String::new();
+        use std::io::Read;
+        r.into_reader().take(8 << 20).read_to_string(&mut out).map_err(|e| e.to_string())?;
         Ok(out)
     }
 

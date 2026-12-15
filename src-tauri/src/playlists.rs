@@ -508,6 +508,12 @@ pub fn mix_queue(
         _ => items(db, id).into_iter().map(|i| i.mix).collect(),
     };
     let find = |tid: i64| tracks.iter().find(|t| t.id == tid);
+    // the close readings made so far, for transitions on the phrase
+    for tid in &ids {
+        if let Some(t) = find(*tid) {
+            let _ = crate::djgrid::load(db, &t.path);
+        }
+    }
     let mut out = Vec::new();
     for (k, tid) in ids.iter().enumerate() {
         let Some(t) = find(*tid) else { continue };

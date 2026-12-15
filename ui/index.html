@@ -82,7 +82,8 @@
       <button class="src" data-src="home">Home</button>
       <button class="src on" data-src="music">Music</button>
       <button class="src" data-src="videos">Videos</button>
-      <button class="src" data-src="moodmap">Mood Map</button>
+      <button class="src" id="src-vidpick" hidden>Music Videos Found <span class="badge" id="vidpick-count"></span></button>
+      <button class="src" data-src="moodmap">Mood Sphere</button>
       <button class="src" data-src="rewind">Gleam Rewind</button>
       <button class="src" data-src="dupes">Duplicates</button>
       <button class="src" data-src="review" id="src-review" hidden>Needs Review <span class="badge" id="review-count"></span></button>
@@ -175,6 +176,12 @@
                 <select class="pill-sel" id="np-visual" aria-label="Show"><option value="art">Cover</option><option value="canvas">Canvas Loop</option><option value="video">Music Video</option></select>
                 <button class="pill-btn" id="np-yt" title="Watch this song's video on YouTube, or link one">YouTube</button>
                 <button class="pill-btn rec-btn" id="np-rec" aria-pressed="false" title="Record what Gleam plays"><i class="rec-dot"></i>Rec</button>
+              </div>
+              <div class="dj-card mix-card" id="mix-card" hidden>
+                <div class="dj-head"><span class="dj-badge">ENCORE DJ</span><b id="mixc-name"></b><span class="grow"></span><span class="mixc-live" id="mixc-live" hidden>MIXING</span></div>
+                <div class="mixc-next" id="mixc-next"></div>
+                <ol class="mixc-list" id="mixc-list"></ol>
+                <div class="dj-foot"><button class="dj-chip" id="mixc-edit">Edit Transitions</button><span class="grow"></span><button class="sbtn" id="mixc-stop">End Mix</button></div>
               </div>
               <div class="dj-card" id="dj-card" hidden>
                 <div class="dj-head"><span class="dj-badge">ENCORE DJ</span><b id="dj-seg"></b></div>
@@ -310,6 +317,10 @@
       <h3>Online</h3>
       <p class="hint flush">Gleam finds song info on MusicBrainz, covers on Cover Art Archive and lyrics on LRCLIB. To recognise songs by their sound, AcoustID asks each person for their own free key (log in at acoustid.org, then copy your API key).</p>
       <label class="field"><span>Your AcoustID key</span><input id="set-acoustid" placeholder="Paste your key" spellcheck="false" autocomplete="off"></label>
+      <p class="hint flush">Song credits come from MusicBrainz and Discogs. Two optional free tokens find credits for more songs: a Discogs personal token (discogs.com → Settings → Developers) and a Genius client access token (genius.com/api-clients).</p>
+      <label class="field"><span>Discogs token</span><input id="set-discogs" placeholder="Optional" spellcheck="false" autocomplete="off"></label>
+      <label class="field"><span>Genius token</span><input id="set-genius" placeholder="Optional" spellcheck="false" autocomplete="off"></label>
+      <label class="radio"><input type="checkbox" id="set-findvid"> Find music videos on YouTube for songs I add, and let me pick one</label>
       <h3>Playback</h3>
       <label class="field"><span>Crossfade between songs: <b id="set-xf-v">Off</b></span><input type="range" id="set-xf" min="0" max="12" step="1" value="0"></label>
       <label class="radio"><input type="checkbox" id="set-savelyr"> Save lyrics found while playing (as .lrc files next to the songs, for Sing on Encore)</label>
@@ -461,6 +472,34 @@
     <div class="dlg-foot"><span class="muted small" style="margin-right:auto">Blends are beatmatched while they play, then each song goes back to its own tempo. Keys are shown, never changed.</span><button class="sbtn primary" id="mix-close">Done</button></div>
   </div>
 </div>
+<div class="modal" id="djgo" hidden>
+  <div class="dialog djgo-dlg" role="dialog" aria-labelledby="djgo-title">
+    <div class="dlg-head"><h2 id="djgo-title">Encore DJ</h2></div>
+    <div class="djgo-body">
+      <div class="djgo-choices">
+        <button class="djgo-choice" id="djgo-lib"><b>Your library</b><span>The DJ picks from what you love, talks between songs and takes requests.</span></button>
+        <button class="djgo-choice on" id="djgo-pl"><b>Mix a playlist</b><span>Every song read closely and mixed into the next, on the beat and in key.</span></button>
+      </div>
+      <div id="djgo-plopts">
+        <label class="field"><span>Playlist</span><select id="djgo-list"></select></label>
+        <div class="mix-row"><span class="lbl">Order</span><div class="seg" id="djgo-order"><button data-v="smart" class="on">Smart flow</button><button data-v="yours">My order</button></div></div>
+        <div class="mix-row"><span class="lbl">Start with</span><select id="djgo-first"><option value="">The DJ's choice</option></select></div>
+        <label class="radio small"><input type="checkbox" id="djgo-talk"> The host introduces the mix</label>
+      </div>
+      <div class="mix-row"><span class="lbl">Mixing</span><div class="seg" id="djgo-feel"><button data-v="smooth">Smooth</button><button data-v="balanced">Balanced</button><button data-v="quick">Quick</button></div></div>
+      <p class="small muted" id="djgo-feel-note"></p>
+      <div class="djgo-prep" id="djgo-prep" hidden><div class="meter"><i id="djgo-bar"></i></div><span class="small" id="djgo-prep-text"></span></div>
+    </div>
+    <div class="dlg-foot"><button class="sbtn" id="djgo-cancel">Cancel</button><button class="sbtn primary" id="djgo-start">Start Mix</button></div>
+  </div>
+</div>
+<div class="modal" id="vidpick" hidden>
+  <div class="dialog vidpick-dlg" role="dialog" aria-labelledby="vidpick-title">
+    <div class="dlg-head"><h2 id="vidpick-title">Music Videos</h2><span class="muted" id="vidpick-sub"></span></div>
+    <div class="vidpick-body" id="vidpick-body"></div>
+    <div class="dlg-foot"><span class="muted small" style="margin-right:auto">Videos play in YouTube's own player. Gleam links them; it doesn't download from YouTube.</span><button class="sbtn primary" id="vidpick-close">Done</button></div>
+  </div>
+</div>
 <!-- right-click menu -->
 <div class="menu" id="ctx" hidden role="menu"></div>
 <!-- get info -->
@@ -489,7 +528,10 @@
 <script src="app.js"></script>
 <script src="features.js"></script>
 <script src="nowplaying.js"></script>
+<script src="shaders.js"></script>
 <script src="playlists.js"></script>
+<script src="djmix.js"></script>
+<script src="vidpick.js"></script>
 <script src="effects.js"></script>
 <script src="theme.js"></script>
 <script src="menu.js"></script>

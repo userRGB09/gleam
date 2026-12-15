@@ -2,10 +2,10 @@
 // full screen, synced lyrics and Sing.
 "use strict";
 
-const BUILTIN_VIZ = [["bars", "Bars"], ["wave", "Wave"], ["sunrays", "Sunrays"], ["milkdrop", "MilkDrop"],
+const BUILTIN_VIZ = [["bars", "Bars"], ["wave", "Wave"], ["sunrays", "Sunrays"], ["milkdrop", "MilkDrop"], ["shaders", "Shaders"],
   ["builtin:alchemy", "Alchemy"], ["builtin:bars-waves", "Bars & Waves"], ["builtin:ambience", "Ambience"], ["builtin:battery", "Battery"]];
 // visualizers drawn in a frame (add-ons, the built-in ones written as add-ons, MilkDrop)
-const framed = (v) => v.startsWith("plugin:") || v.startsWith("builtin:") || v === "milkdrop";
+const framed = (v) => v.startsWith("plugin:") || v.startsWith("builtin:") || v === "milkdrop" || v === "shaders";
 const NP = { plugins: [], lyrics: null, lineIdx: -1, sing: { vocals: 1, key: 0, speed: 1 }, singOn: false, fsTimer: 0 };
 
 async function initNowPlaying() {
@@ -99,9 +99,10 @@ async function mountPlugin() {
   const plugin = framed(S.viz);
   $("viz").style.visibility = plugin ? "hidden" : "visible";
   $("fs-canvas").style.visibility = plugin ? "hidden" : "visible";
-  $("milk-bar").hidden = S.viz !== "milkdrop";
+  $("milk-bar").hidden = S.viz !== "milkdrop" && S.viz !== "shaders";
   if (!plugin) return;
   if (S.viz === "milkdrop") return mountMilk();
+  if (S.viz === "shaders") return mountShaders();
   let code;
   try {
     code = S.viz.startsWith("builtin:")
@@ -144,7 +145,8 @@ const MILK_HOST = `<!doctype html><html><head><meta charset="utf-8">
         say({type:'milk-ready', builtin:Object.keys(builtin)});
         requestAnimationFrame(loop);
       } else if(m.type==='preset' && vis){
-        Promise.resolve(m.builtin ? builtin[m.builtin] : window.milkdropPresetConverter.convertPreset(m.milk)).then(function(p){
+        var conv=function(t){ var s=String(t||'').trim(); if(s.charAt(0)==='{'){ return JSON.parse(s); } return window.milkdropPresetConverter.convertPreset(s); };
+        Promise.resolve().then(function(){ return m.builtin ? builtin[m.builtin] : conv(m.milk); }).then(function(p){
           vis.loadPreset(p, m.blend==null?2.7:m.blend);
           say({type:'milk-loaded', name:m.name});
         }).catch(function(err){ say({type:'milk-error', message:String(err && err.message || err), name:m.name}); });
@@ -212,9 +214,17 @@ window.addEventListener("message", (e) => {
 });
 MILK.auto = true;
 function wireMilk() {
-  $("milk-prev").onclick = () => milkLoad(MILK.i - 1);
-  $("milk-next").onclick = () => milkLoad(MILK.i + 1);
+  // the preset bar drives MilkDrop or Shaders, whichever is showing
+  $("milk-prev").onclick = () => (S.viz === "shaders" ? shaderLoad(SHADERS.i - 1) : milkLoad(MILK.i - 1));
+  $("milk-next").onclick = () => (S.viz === "shaders" ? shaderLoad(SHADERS.i + 1) : milkLoad(MILK.i + 1));
   $("milk-auto").onclick = () => {
+    if (S.viz === "shaders") {
+      SHADERS.auto = !SHADERS.auto;
+      $("milk-auto").setAttribute("aria-pressed", SHADERS.auto);
+      clearTimeout(SHADERS.timer);
+      if (SHADERS.auto) SHADERS.timer = setTimeout(() => shaderLoad(SHADERS.i + 1), 30000);
+      return;
+    }
     MILK.auto = !MILK.auto;
     $("milk-auto").setAttribute("aria-pressed", MILK.auto);
     clearTimeout(MILK.timer);
@@ -249,11 +259,20 @@ async function openGallery() {
       <button class="sbtn" data-use="${esc(p.id)}">Use</button><button class="sbtn" data-rm="${esc(p.id)}">Remove</button></div>`).join("");
   const milk = await invoke("milk_presets").catch(() => []);
   const milkHtml = milk.map((n) => `<div class="gal-item"><div><b>${esc(n)}</b><span class="muted">MilkDrop preset</span></div><button class="sbtn" data-milk-rm="${esc(n)}">Remove</button></div>`).join("");
+  const shaders = await invoke("shader_list").catch(() => []);
+  const shaderHtml = shaders.map((n) => `<div class="gal-item"><div><b>${esc(n)}</b><span class="muted">Shader</span></div><button class="sbtn" data-sh-rm="${esc(n)}">Remove</button></div>`).join("");
   body.innerHTML = `<h3>Installed</h3>${installed || `<p class="muted">No add-on visualizers yet.</p>`}
-    <h3>MilkDrop presets</h3>${milkHtml || `<p class="muted">MilkDrop comes with ${29} presets. Add your own .milk files with Add from File; they join the MilkDrop rotation.</p>`}
+    <h3>MilkDrop presets</h3>${milkHtml || `<p class="muted">MilkDrop comes with ${29} presets. Add your own .milk files (or Butterchurn .json presets) with Add from File; they join the MilkDrop rotation.</p>`}
+    <h3>Shaders</h3>${shaderHtml || `<p class="muted">Shaders comes with 4 of Gleam's own. Add Shadertoy or GLSL Sandbox shaders (.frag, .glsl) with Add from File. The music arrives as iChannel0, like on Shadertoy, plus gleamBass, gleamMid, gleamTreble, gleamLevel and gleamBeat.</p>`}
+    <p class="muted small">Packs: a .zip (or .pack) full of .milk, .json, .frag, .glsl or .gleamviz files adds them all at once.</p>
     <p class="muted small">About Windows Media Player visualizations: those are Windows-only programs (DLL plug-ins) that only run inside Windows Media Player, so Gleam can't load them. Alchemy, Bars &amp; Waves, Ambience and Battery are Gleam's own takes on those classics.</p>
     <h3>Get more</h3><div id="gal-list"><div class="busy"><div class="spin"></div>Loading the gallery…</div></div>`;
   body.querySelectorAll("[data-use]").forEach((b) => (b.onclick = () => { setViz("plugin:" + b.dataset.use); $("gallery").hidden = true; }));
+  body.querySelectorAll("[data-sh-rm]").forEach((b) => (b.onclick = async () => {
+    await invoke("shader_remove", { name: b.dataset.shRm });
+    if (S.viz === "shaders") mountPlugin();
+    openGallery();
+  }));
   body.querySelectorAll("[data-milk-rm]").forEach((b) => (b.onclick = async () => {
     await invoke("milk_remove", { name: b.dataset.milkRm });
     if (S.viz === "milkdrop") mountPlugin();
@@ -287,19 +306,33 @@ async function openGallery() {
 async function addVizFromFile() {
   let path;
   try {
-    path = await invoke("plugin:dialog|open", { options: { multiple: true, filters: [{ name: "Visualizers and MilkDrop presets", extensions: ["gleamviz", "js", "milk"] }] } });
+    path = await invoke("plugin:dialog|open", { options: { multiple: true, filters: [{ name: "Visualizers, presets, shaders and packs", extensions: ["gleamviz", "js", "milk", "json", "frag", "glsl", "fs", "zip", "pack"] }] } });
   } catch (e) { return; }
   if (!path) return;
-  const paths = Array.isArray(path) ? path : [path];
-  let last = null, milk = 0;
+  await installVizPaths(Array.isArray(path) ? path : [path]);
+}
+
+// files dropped on the window or picked: presets, shaders, add-ons, packs
+async function installVizPaths(paths) {
+  let last = null, milk = 0, shaders = 0, skipped = 0;
   for (const one of paths) {
     try {
+      if (/\.(zip|pack)$/i.test(one)) {
+        const r = await invoke("viz_install_pack", { path: one });
+        milk += r.milk; shaders += r.shaders; skipped += r.skipped;
+        if (r.plugins.length) last = r.plugins[r.plugins.length - 1];
+        if (r.milk) MILK.lastOwn = true;
+        continue;
+      }
       const p = await invoke("viz_install_file", { path: one });
-      if (p.format === "milkdrop/1") { milk++; MILK.lastOwn = true; } else last = p;
+      if (p.format === "milkdrop/1") { milk++; MILK.lastOwn = true; } else if (p.format === "shader/1") shaders++; else last = p;
     } catch (e) { setStatus(`${one.split(/[\\/]/).pop()}: ${e}`); }
   }
   await refreshVizPicker();
-  if (milk) { setStatus(`Added ${plural(milk, "MilkDrop preset")}. They play in the MilkDrop visualizer.`); setViz("milkdrop"); }
+  const parts = [milk && plural(milk, "MilkDrop preset"), shaders && plural(shaders, "shader")].filter(Boolean);
+  if (parts.length) setStatus(`Added ${parts.join(" and ")}${skipped ? ` (${skipped} other files skipped)` : ""}.`);
+  if (shaders && !milk) { SHADERS.bad.clear(); setViz("shaders"); }
+  else if (milk) setViz("milkdrop");
   else if (last) setViz("plugin:" + last.id);
   openGallery();
 }
