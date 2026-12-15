@@ -247,18 +247,29 @@ function drawSphere() {
   // mood labels just outside the sphere
   MS.hit = [];
   const labs = MS.data.labels.map((l, i) => ({ ...proj(l.pos.map((v) => v * 1.13)), i, l })).sort((a, b) => a.z - b.z);
+  // a label hidden behind a nearer one fades right back
+  const boxes = [];
+  for (const L of [...labs].reverse()) {
+    const depth = (L.z + 1) / 2, sel = L.i === MS.sel;
+    L.size = Math.round((10 + 4 * depth) * (sel ? 1.25 : 1));
+    x.font = `${sel ? 800 : 600} ${L.size}px system-ui, -apple-system, sans-serif`;
+    L.tw = x.measureText(L.l.name).width;
+    const b = [L.x - L.tw / 2 - 6, L.y - L.size * 0.75, L.x + L.tw / 2 + 6, L.y + L.size * 0.75];
+    L.covered = !sel && boxes.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+    if (!L.covered) boxes.push(b);
+  }
   for (const L of labs) {
     const depth = (L.z + 1) / 2, sel = L.i === MS.sel;
-    const size = Math.round((10 + 4 * depth) * (sel ? 1.25 : 1));
+    const size = L.size;
     x.font = `${sel ? 800 : 600} ${size}px system-ui, -apple-system, sans-serif`;
-    const tw = x.measureText(L.l.name).width;
-    x.globalAlpha = sel ? 1 : 0.28 + 0.72 * depth;
+    const tw = L.tw;
+    x.globalAlpha = sel ? 1 : L.covered ? 0.1 : 0.28 + 0.72 * depth;
     x.fillStyle = "rgba(0,0,0,.45)";
     x.beginPath(); x.roundRect ? x.roundRect(L.x - tw / 2 - 6, L.y - size * 0.75, tw + 12, size * 1.5, 8) : x.rect(L.x - tw / 2 - 6, L.y - size * 0.75, tw + 12, size * 1.5); x.fill();
     x.fillStyle = sel ? "#fff" : L.l.color;
     x.textAlign = "center"; x.textBaseline = "middle";
     x.fillText(L.l.name, L.x, L.y);
-    if (L.z > -0.3) MS.hit.push({ i: L.i, x0: L.x - tw / 2 - 6, x1: L.x + tw / 2 + 6, y0: L.y - size * 0.75, y1: L.y + size * 0.75 });
+    if (L.z > -0.3 && !L.covered) MS.hit.push({ i: L.i, x0: L.x - tw / 2 - 6, x1: L.x + tw / 2 + 6, y0: L.y - size * 0.75, y1: L.y + size * 0.75 });
   }
   x.globalAlpha = 1;
   // what's under the pointer
