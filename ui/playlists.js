@@ -234,6 +234,7 @@ async function renderPlaylist(el) {
         <button class="sbtn dj-go-btn" id="pl-mixplay" title="Encore DJ mixes this playlist: on the beat, in key, phrase by phrase">Mix with Encore DJ</button>
         <button class="sbtn" id="pl-mixedit">Edit Mix…</button>
         <button class="sbtn" id="pl-reorder" title="Order the songs so tempo and key flow">Smart Reorder</button>
+        <button class="sbtn" id="pl-burn">${JSON.parse(localStorage.getItem("gleam.burnLater") || "[]").includes(id) ? "Burn to Disc… ●" : "Burn to Disc…"}</button>
         ${v.smart ? `<button class="sbtn" id="pl-rules-btn">Edit Rules…</button>` : ""}
       </div></div>
     ${tracks.length ? `<table class="t pl-table"><thead><tr><th class="c-n">#</th><th class="c-flow"></th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th><th class="c-bpm">BPM</th><th class="c-key">Key</th><th class="c-plays">Plays</th></tr></thead><tbody>
@@ -248,6 +249,7 @@ async function renderPlaylist(el) {
   $("pl-mixplay").onclick = () => openDjGo(id);
   $("pl-mixedit").onclick = () => openMix(id);
   $("pl-reorder").onclick = () => smartReorder(id);
+  $("pl-burn").onclick = () => openBurn(v.items.map((it) => it.track_id), v.name, id);
   if ($("pl-rules-btn")) $("pl-rules-btn").onclick = () => openPlaylistDialog(PL.list.find((p) => p.id === id));
   el.querySelectorAll("tr[data-pos]").forEach((tr) => {
     const pos = +tr.dataset.pos, tid = +tr.dataset.id;

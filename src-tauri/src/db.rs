@@ -281,6 +281,11 @@ pub fn set_mtime(db: &Connection, path: &str, mtime: i64) -> anyhow::Result<()> 
     Ok(())
 }
 
+pub fn reset_plays(db: &Connection, id: i64) -> anyhow::Result<()> {
+    db.execute("UPDATE tracks SET plays = 0 WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 pub fn set_rating(db: &Connection, id: i64, stars: i64) -> anyhow::Result<()> {
     db.execute("UPDATE tracks SET rating = ?2 WHERE id = ?1", params![id, stars.clamp(0, 5)])?;
     Ok(())

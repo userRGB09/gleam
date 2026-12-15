@@ -346,10 +346,21 @@ pub fn write_tags(
     plain_lyrics: Option<&str>,
     dj: Option<(f64, &str)>,
 ) -> Result<(), String> {
+    let _ = crate::tagedit::flac_make_room(path);
     let mut tagged = Probe::open(path).and_then(|p| p.read()).map_err(|e| e.to_string())?;
     let tt = tagged.primary_tag_type();
     if tagged.tag(tt).is_none() {
-        tagged.insert_tag(Tag::new(tt));
+        // keep what the file's other tags say (a WAV's RIFF INFO, say)
+        let mut fresh = Tag::new(tt);
+        if let Some(other) = tagged.first_tag() {
+            for item in other.items() {
+                fresh.insert(item.clone());
+            }
+            for pic in other.pictures() {
+                fresh.push_picture(pic.clone());
+            }
+        }
+        tagged.insert_tag(fresh);
     }
     let tag = tagged.tag_mut(tt).ok_or("this file can't hold tags")?;
     if let Some(t) = tags {

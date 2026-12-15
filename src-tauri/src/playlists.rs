@@ -373,6 +373,7 @@ fn matches(rule: &Rule, t: &Track, a: Option<&Analysis>) -> bool {
         "added_days" => num(((now - t.added) / 86400) as f64),
         "played_days" => t.last_played > 0 && num(((now - t.last_played) / 86400) as f64),
         "length" => num(t.duration / 60.0),
+        "video" => VIDEO_IDS.lock().as_ref().is_some_and(|v| v.contains(&t.id)) == (rule.value != "0"),
         _ => false,
     }
 }
@@ -401,6 +402,8 @@ pub fn evaluate(
         "plays" => out.sort_by(|a, b| b.plays.cmp(&a.plays)),
         "rating" => out.sort_by(|a, b| b.rating.cmp(&a.rating).then(b.plays.cmp(&a.plays))),
         "added" => out.sort_by(|a, b| b.added.cmp(&a.added)),
+        "played" => out.sort_by(|a, b| b.last_played.cmp(&a.last_played)),
+        "year" => out.sort_by(|a, b| a.year.cmp(&b.year).then(a.artist.to_lowercase().cmp(&b.artist.to_lowercase()))),
         "title" => out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
         "artist" => out.sort_by(|a, b| {
             a.artist
@@ -421,8 +424,56 @@ pub fn evaluate(
     out.into_iter().map(|t| t.id).collect()
 }
 
+/// Songs with a music video (a linked YouTube video or a video file), for
+/// the "video" rule; kept up to date by the app.
+pub static VIDEO_IDS: parking_lot::Mutex<Option<std::collections::HashSet<i64>>> = parking_lot::Mutex::new(None);
+
+/// The smart playlists every library starts with, like iTunes' (made once;
+/// delete one and it stays deleted).
+pub fn seed_defaults(db: &Connection) -> anyhow::Result<usize> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS gleam_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")?;
+    let done: Option<String> = db.query_row("SELECT v FROM gleam_meta WHERE k = 'default_lists'", [], |r| r.get(0)).ok();
+    if done.is_some() {
+        return Ok(0);
+    }
+    let r = |field: &str, op: &str, value: &str| Rule { field: field.into(), op: op.into(), value: value.into() };
+    let rules = |m: Vec<Rule>, limit: usize, order: &str| Rules { r#match: "all".into(), rules: m, limit, order: order.into() };
+    let mut lists: Vec<(String, Rules)> = Vec::new();
+    for d in [1950, 1960, 1970, 1980, 1990, 2000, 2010, 2020] {
+        let name = if d < 2000 { format!("{}s Music", d % 100) } else { format!("{d}s Music") };
+        lists.push((name, rules(vec![r("year", "between", &format!("{d}-{}", d + 9))], 0, "year")));
+    }
+    lists.push(("Classical Music".into(), rules(vec![r("genre", "contains", "classical")], 0, "artist")));
+    lists.push(("Music Videos".into(), rules(vec![r("video", "is", "1")], 0, "artist")));
+    lists.push(("My Top Rated".into(), rules(vec![r("rating", "gt", "3")], 0, "rating")));
+    lists.push(("Recently Played".into(), rules(vec![r("played_days", "lt", "14")], 50, "played")));
+    lists.push(("Top 25 Most Played".into(), rules(vec![r("plays", "gt", "0")], 25, "plays")));
+    lists.push(("Never Played".into(), rules(vec![r("plays", "is", "0")], 0, "added")));
+    lists.push(("Loved but Forgotten".into(), rules(vec![r("rating", "gt", "3"), r("played_days", "gt", "90")], 50, "random")));
+    lists.push(("Short Songs".into(), rules(vec![r("length", "lt", "2.5")], 0, "artist")));
+    lists.push(("Long Songs".into(), rules(vec![r("length", "gt", "8")], 0, "artist")));
+    let have: Vec<String> = {
+        let mut q = db.prepare("SELECT name FROM playlists")?;
+        let names = q.query_map([], |r| r.get::<_, String>(0))?.flatten().collect();
+        names
+    };
+    let mut made = 0;
+    for (name, rl) in lists {
+        if !have.iter().any(|h| h.eq_ignore_ascii_case(&name)) {
+            create(db, &name, "smart", Some(&rl))?;
+            made += 1;
+        }
+    }
+    db.execute("INSERT OR REPLACE INTO gleam_meta (k, v) VALUES ('default_lists', '1')", [])?;
+    Ok(made)
+}
+
 /// The ready-made smart playlists offered when making a new one.
 pub fn templates() -> Vec<(String, Rules)> {
+    templates_base()
+}
+
+fn templates_base() -> Vec<(String, Rules)> {
     let r = |field: &str, op: &str, value: &str| Rule {
         field: field.into(),
         op: op.into(),

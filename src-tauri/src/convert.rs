@@ -168,6 +168,8 @@ fn write_mp3(path: &Path, x: &[f32], rate: u32, ch: u16, kbps: u32) -> Result<()
 /// Copies the tags and artwork from one file to another.
 fn copy_tags(from: &Path, to: &Path) {
     use lofty::prelude::*;
+    // our FLAC encoder leaves no room for tags
+    let _ = crate::tagedit::flac_make_room(to);
     let Ok(src) = lofty::read_from_path(from) else { return };
     let Some(tag) = src.primary_tag().or_else(|| src.first_tag()) else { return };
     let Ok(mut dst) = lofty::read_from_path(to) else { return };
@@ -328,4 +330,33 @@ mod seek_tests {
 #[cfg(test)]
 pub fn write_wav_for_tests(path: &Path, x: &[f32], rate: u32, ch: u16) -> Result<(), String> {
     write_wav(path, x, rate, ch)
+}
+
+/// CD audio for burning: 16-bit, 44.1 kHz stereo WAV.
+pub fn to_cd_wav(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let (x, rate, ch) = decode(src)?;
+    let st: Vec<f32> = if ch == 1 { x.iter().flat_map(|v| [*v, *v]).collect() } else { x };
+    let st = if rate == 44100 { st } else { crate::sing::resample_stereo(&st, rate, 44100) };
+    let data_len = (st.len() * 2) as u32;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(dst).map_err(|e| e.to_string())?);
+    let mut h = Vec::with_capacity(44);
+    h.extend_from_slice(b"RIFF");
+    h.extend_from_slice(&(36 + data_len).to_le_bytes());
+    h.extend_from_slice(b"WAVEfmt ");
+    h.extend_from_slice(&16u32.to_le_bytes());
+    h.extend_from_slice(&1u16.to_le_bytes());
+    h.extend_from_slice(&2u16.to_le_bytes());
+    h.extend_from_slice(&44100u32.to_le_bytes());
+    h.extend_from_slice(&(44100u32 * 4).to_le_bytes());
+    h.extend_from_slice(&4u16.to_le_bytes());
+    h.extend_from_slice(&16u16.to_le_bytes());
+    h.extend_from_slice(b"data");
+    h.extend_from_slice(&data_len.to_le_bytes());
+    f.write_all(&h).map_err(|e| e.to_string())?;
+    for v in st {
+        let s = (v.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        f.write_all(&s.to_le_bytes()).map_err(|e| e.to_string())?;
+    }
+    f.flush().map_err(|e| e.to_string())
 }

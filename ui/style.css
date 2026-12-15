@@ -1037,3 +1037,55 @@ dl.credits a.cr-link:hover { text-decoration: underline; }
 .ms-list li { padding: 2px 0; cursor: default; }
 .mm-tip span { opacity: .75; font-size: 11px; }
 .mixc-next .dj-lbl { display: block; margin-bottom: 2px; }
+
+/* Get Info: details, artwork, lyrics */
+.gi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; max-width: 760px; }
+.gi-grid .field { margin: 0; }
+.gi-wide { grid-column: 1 / -1; }
+.gi-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.gi-grid textarea, .gi-lyrics textarea { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: var(--field, rgba(0,0,0,.25)); border: 1px solid var(--line, rgba(127,127,127,.35)); border-radius: 6px; padding: 6px 8px; resize: vertical; }
+.gi-grid input.edited, .gi-grid textarea.edited { border-color: var(--accent, #c78bff); }
+.gi-stars { display: flex; align-items: center; gap: 2px; height: 32px; }
+.gi-stars button { background: none; border: 0; font-size: 20px; color: rgba(127,127,127,.45); cursor: pointer; padding: 0 2px; }
+.gi-stars button.on { color: #ffc93c; }
+.gi-plays { display: flex; align-items: center; justify-content: space-between; margin-top: 4px; }
+.gi-art { display: grid; grid-template-columns: 260px 1fr; gap: 20px; align-items: start; }
+.gi-drop { position: relative; width: 260px; height: 260px; border-radius: 10px; overflow: hidden; border: 2px dashed rgba(127,127,127,.4); display: grid; place-items: center; outline: none; }
+.gi-drop img { width: 100%; height: 100%; object-fit: cover; }
+.gi-drop span { position: absolute; bottom: 8px; left: 0; right: 0; text-align: center; font-size: 11px; color: #fff; text-shadow: 0 1px 3px #000; opacity: .8; }
+.gi-drop.over, .gi-drop:focus { border-color: var(--accent, #c78bff); }
+.gi-art-side h3 { margin-top: 0; }
+.gi-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.gi-lyrics textarea { height: 300px; font-size: 13px; line-height: 1.5; }
+.sync-conv { margin-top: 10px; max-width: 460px; }
+.usb-p { border-top: 1px solid rgba(127,127,127,.2); padding-top: 10px; margin-top: 10px; }
+.usb-head { display: flex; gap: 10px; align-items: baseline; }
+.usb-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 6px 0; }
+.t .feat { opacity: .6; font-size: .92em; margin-left: 4px; }
+.dupdlg { width: 820px; max-width: 94vw; }
+.dupdlg-body { padding: 8px 18px; max-height: 62vh; overflow: auto; }
+.dupe.off { opacity: .45; }
+.mt-n { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; }
+.mt-ask { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 16px 10px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--accent, #c78bff) 18%, transparent); }
+.mt-ask span { margin-right: auto; font-weight: 600; }
+.mt-table { margin: 0 16px; width: calc(100% - 32px); }
+.burn-dlg { width: 560px; }
+.burn-body { padding: 14px 18px; display: grid; gap: 10px; }
+.burn-body .meter { height: 6px; border-radius: 3px; background: rgba(127,127,127,.2); overflow: hidden; }
+.burn-body .meter i { display: block; height: 100%; width: 0; background: var(--accent, #c78bff); transition: width .3s; }
+/* Radio */
+.radio-bar { display: flex; gap: 8px; align-items: center; margin: 0 16px 8px; flex-wrap: wrap; }
+.radio-bar input { flex: 1; min-width: 160px; }
+.radio-genres { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 16px 10px; }
+.radio-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 8px; margin: 0 16px 16px; }
+.radio-st { display: grid; grid-template-columns: 44px 1fr auto; gap: 10px; align-items: center; padding: 8px; border-radius: 10px; background: rgba(127,127,127,.08); cursor: pointer; }
+.radio-st:hover { background: rgba(127,127,127,.16); }
+.radio-st.on { outline: 2px solid var(--accent, #c78bff); }
+.radio-ic { position: relative; width: 44px; height: 44px; border-radius: 8px; overflow: hidden; background: rgba(0,0,0,.25); display: grid; place-items: center; }
+.radio-ic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #fff; }
+.radio-meta { display: grid; min-width: 0; }
+.radio-meta b, .radio-tags { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.radio-now { display: flex; gap: 10px; align-items: center; margin: 0 16px 10px; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--accent, #c78bff) 16%, transparent); }
+.radio-now-t { display: grid; margin-right: auto; }
+.radio-live { font-size: 10px; font-weight: 800; letter-spacing: .08em; color: #fff; background: #e53935; padding: 2px 6px; border-radius: 4px; animation: mixpulse 1.4s infinite; }
+.radio-acts { white-space: nowrap; }

@@ -4,5 +4,13 @@
 <dict>
   <key>NSMicrophoneUsageDescription</key>
   <string>Gleam listens only while you hold the microphone button to ask Encore DJ for music, or while you sing along in karaoke. What it hears stays on this Mac and is never sent anywhere.</string>
+  <!-- internet radio: many stations stream over plain http -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsForMedia</key>
+    <true/>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+  </dict>
 </dict>
 </plist>

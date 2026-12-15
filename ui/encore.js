@@ -5,12 +5,15 @@
 const SYNC = { what: { all: true, playlists: [] }, busy: false, plan: null };
 
 function syncWhat() {
-  return SYNC.what;
+  return { ...SYNC.what, convert: SYNC.what.convert || "keep", plays: [] };
 }
 
 async function drawSyncCard() {
   const s = (S.settings && S.settings.sync) || { all: true };
-  SYNC.what = { all: s.all !== false, playlists: s.playlists || [] };
+  SYNC.what = { all: s.all !== false, playlists: s.playlists || [], convert: s.convert || "keep" };
+  $("sync-conv").value = SYNC.what.convert;
+  $("sync-conv").onchange = () => { SYNC.what.convert = $("sync-conv").value; saveSyncWhat(); };
+  drawUsb();
   document.querySelectorAll('input[name="sync-what"]').forEach((r) => (r.checked = (r.value === "all") === SYNC.what.all));
   const pls = (PL.list || []).filter(() => true);
   $("sync-pls").hidden = SYNC.what.all;
@@ -44,6 +47,7 @@ async function planSync() {
     if (p.update) parts.push(`${plural(p.update, "song")} to update`);
     if (p.remove) parts.push(`${plural(p.remove, "song")} to take off`);
     if (p.keep) parts.push(`${plural(p.keep, "song")} already there`);
+    if (p.converts) parts.push(`${plural(p.converts, "song")} converted on the way`);
     $("sync-sum").textContent = `${parts.join(" · ") || "Nothing to sync"} · ${GB(p.bytes_add)} needed, ${GB(p.free)} free`;
     $("sync-go").disabled = !p.fits || SYNC.busy || !(p.add || p.update || p.remove);
     if (!p.fits) $("sync-status").textContent = "That's more than fits on Encore. Choose fewer playlists.";
@@ -58,6 +62,80 @@ async function startSync() {
     $("sync-go").textContent = "Stop";
     $("sync-go").disabled = false;
   } catch (e) { $("sync-status").textContent = String(e); }
+}
+
+// ------------------------------------------------------------ USB players
+const USB = { list: [], busy: null };
+const PLAYS = { mp3: ["mp3"], mp3aac: ["mp3", "m4a", "aac"], all: [] };
+
+function playerSet(name) {
+  const all = (S.settings && S.settings.players) || {};
+  return { plays: "mp3aac", convert: "keep", what: "all", playlists: [], ...(all[name] || {}) };
+}
+
+async function savePlayer(name, v) {
+  const all = { ...((S.settings && S.settings.players) || {}), [name]: v };
+  S.settings = { ...S.settings, players: all };
+  await invoke("save_settings", { settings: S.settings }).catch(() => {});
+}
+
+function usbWhat(p) {
+  const v = playerSet(p.name);
+  return { all: v.what === "all", playlists: v.playlists, convert: v.convert, plays: PLAYS[v.plays] || [] };
+}
+
+async function drawUsb() {
+  USB.list = await invoke("usb_players").catch(() => []);
+  const box = $("usb-list");
+  if (!box) return;
+  if (!USB.list.length) { box.innerHTML = `<p class="muted small">No USB players connected. Plug one in, then press Look Again.</p>`; return; }
+  box.innerHTML = USB.list.map((p, i) => {
+    const v = playerSet(p.name);
+    return `<div class="usb-p" data-i="${i}"><div class="usb-head"><b>${esc(p.name)}</b><span class="muted small">${GB(p.total - p.free)} of ${GB(p.total)} used${p.player_like ? "" : " · looks like a plain drive"}</span></div>
+      <div class="usb-opts">
+        <label class="field"><span>It plays</span><select data-f="plays"><option value="mp3">MP3 only</option><option value="mp3aac">MP3 and AAC</option><option value="all">Everything (FLAC too)</option></select></label>
+        <label class="field"><span>Songs</span><select data-f="what"><option value="all">All music</option>${(PL.list || []).map((pl) => `<option value="pl:${pl.id}">${esc(pl.name)}</option>`).join("")}</select></label>
+        <label class="field"><span>Convert</span><select data-f="convert"><option value="keep">Only what it can't play</option><option value="mp3_256">To MP3 256 kbps</option><option value="mp3_192">To MP3 192 kbps (fits more)</option><option value="aac256">To AAC 256 kbps</option></select></label>
+      </div>
+      <div class="dj-row"><div class="dj-meter"><div class="bar"><i class="usb-bar"></i></div><div class="muted small usb-sum">Working out what to copy…</div></div><button class="obtn usb-go">Sync</button></div></div>`;
+  }).join("");
+  box.querySelectorAll(".usb-p").forEach((el) => {
+    const p = USB.list[+el.dataset.i];
+    const v = playerSet(p.name);
+    el.querySelector('[data-f="plays"]').value = v.plays;
+    el.querySelector('[data-f="convert"]').value = v.convert;
+    el.querySelector('[data-f="what"]').value = v.what === "all" ? "all" : `pl:${v.playlists[0]}`;
+    el.querySelectorAll("select").forEach((sel) => (sel.onchange = async () => {
+      const n = playerSet(p.name);
+      if (sel.dataset.f === "what") { n.what = sel.value === "all" ? "all" : "pl"; n.playlists = sel.value === "all" ? [] : [+sel.value.slice(3)]; }
+      else n[sel.dataset.f] = sel.value;
+      await savePlayer(p.name, n);
+      planUsb(el, p);
+    }));
+    el.querySelector(".usb-go").onclick = async () => {
+      if (USB.busy) { invoke("sync_stop"); return; }
+      try {
+        await invoke("device_run", { root: p.root, kind: "usb", what: usbWhat(p) });
+        USB.busy = el;
+        el.querySelector(".usb-go").textContent = "Stop";
+      } catch (e) { el.querySelector(".usb-sum").textContent = String(e); }
+    };
+    planUsb(el, p);
+  });
+}
+
+async function planUsb(el, p) {
+  try {
+    const r = await invoke("device_plan", { root: p.root, kind: "usb", what: usbWhat(p) });
+    const parts = [];
+    if (r.add) parts.push(`${plural(r.add, "song")} to copy`);
+    if (r.update) parts.push(`${plural(r.update, "song")} to update`);
+    if (r.remove) parts.push(`${plural(r.remove, "song")} to take off`);
+    if (r.converts) parts.push(`${r.converts} converted`);
+    if (r.keep) parts.push(`${r.keep} already there`);
+    el.querySelector(".usb-sum").textContent = `${parts.join(" · ") || "Nothing to sync"} · ${GB(r.bytes_add)} needed, ${GB(r.free)} free${r.fits ? "" : " · too much to fit"}`;
+    el.querySelector(".usb-go").disabled = !r.fits || !(r.add || r.update || r.remove);
+  } catch (e) { el.querySelector(".usb-sum").textContent = String(e); }
 }
 
 // ------------------------------------------------------------ converter
@@ -153,10 +231,18 @@ function initEncore() {
   $("sync-go").onclick = () => (SYNC.busy ? invoke("sync_stop") : startSync());
   listen("sync-progress", (e) => {
     const p = e.payload;
+    if (USB.busy) {
+      const el = USB.busy;
+      el.querySelector(".usb-bar").style.width = p.total ? `${(p.done / p.total) * 100}%` : "0";
+      el.querySelector(".usb-sum").textContent = p.finished ? (p.error ? p.error : `Synced: ${plural(p.copied, "song")} copied${p.removed ? `, ${p.removed} taken off` : ""}. Eject the player before unplugging it.`) : `${p.done} of ${p.total}: ${p.current}`;
+      if (p.finished) { USB.busy = null; el.querySelector(".usb-go").textContent = "Sync"; }
+      return;
+    }
     $("sync-bar").style.width = p.total ? `${(p.done / p.total) * 100}%` : "0";
     $("sync-status").textContent = p.finished ? (p.error ? p.error : `Synced: ${plural(p.copied, "song")} copied${p.removed ? `, ${plural(p.removed, "song")} taken off` : ""}. Encore is up to date.`) : `${p.done} of ${p.total}: ${p.current}`;
     if (p.finished) { SYNC.busy = false; $("sync-go").textContent = "Sync"; planSync(); }
   });
+  $("usb-refresh").onclick = drawUsb;
   $("dev-pick").onclick = async () => {
     const p = await invoke("plugin:dialog|open", { options: { directory: true, multiple: false, title: "Choose your iPod" } }).catch(() => null);
     if (!p) return;

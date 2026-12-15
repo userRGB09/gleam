@@ -23,7 +23,23 @@ function fmt(sec) {
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
-const artistOf = (t) => t.album_artist || t.artist;
+// "Daft Punk feat. Pharrell Williams" belongs under Daft Punk
+function primaryArtist(a) {
+  const low = (a || "").toLowerCase();
+  let cut = (a || "").length;
+  for (const w of [" feat. ", " feat ", " ft. ", " ft ", " featuring ", " (feat", " [feat", " (ft", " [ft"]) {
+    const i = low.indexOf(w);
+    if (i >= 0) cut = Math.min(cut, i);
+  }
+  return (a || "").slice(0, cut).trim().replace(/,$/, "").trim();
+}
+const artistOf = (t) => t.album_artist || primaryArtist(t.artist);
+// what a song's credit adds to its album's artist: "feat. Pharrell Williams"
+function featOf(t, groupArtist) {
+  if (!t.artist || t.artist === groupArtist) return "";
+  if (t.artist.toLowerCase().startsWith(groupArtist.toLowerCase())) return t.artist.slice(groupArtist.length).replace(/^[\s,]*[([]?/, "").replace(/[)\]]$/, "").trim();
+  return t.artist;
+}
 function stars(n) {
   let h = "";
   for (let i = 1; i <= 5; i++) h += `<span class="star${i <= n ? " on" : ""}">★</span>`;
@@ -114,6 +130,8 @@ function groupAlbums(list) {
     g.tracks.push(t);
     if (t.year > g.year) g.year = t.year;
   }
+  // one album in track order, wherever its songs came from
+  for (const g of groups) if (g.tracks.length > 1) g.tracks.sort((a, b) => (a.disc || 1) - (b.disc || 1) || (a.track || 0) - (b.track || 0) || a.title.localeCompare(b.title));
   return groups;
 }
 
@@ -151,11 +169,14 @@ function render() {
   const el = $("lib-content");
   $("crumb").innerHTML = `Library <b>›</b> Music <b>›</b> <strong>${esc(SOURCE_NAMES[S.source] || "All Music")}</strong>`;
   S.visible = list;
+  updateStatusBar();
   if (S.source.startsWith("pl:")) return renderPlaylist(el);
   if (S.source.startsWith("sound:")) return renderSoundSearch(el);
   if (S.source === "moodmap") return renderMoodMap(el);
   if (S.source === "videos") return renderVideos(el);
   if (S.source === "rewind") return renderRewind(el);
+  if (S.source === "mixtape") return renderMixtape(el);
+  if (S.source === "radio") return renderRadio(el);
   if (S.source === "dupes") return renderDupes(el);
   if (S.source === "review") return renderReview(el);
 
@@ -216,7 +237,7 @@ function render() {
       const info = b.first
         ? `${coverPh(b.tracks[0].id)}<div><b>${esc(b.g.album)}</b><br>${esc(b.g.artist)}<br><span class="muted">${esc(b.g.genre)}${b.g.year ? "<br>" + b.g.year : ""}</span></div>`
         : "";
-      return `<div class="group">${head}<div class="group-b"><div class="group-info" data-ids="${b.g.tracks.map((t) => t.id).join(",")}">${info}</div>${trackTable(b.tracks, false)}</div></div>`;
+      return `<div class="group">${head}<div class="group-b"><div class="group-info" data-ids="${b.g.tracks.map((t) => t.id).join(",")}">${info}</div>${trackTable(b.tracks, false, 0, b.g.artist)}</div></div>`;
     }, 30, afterChunk);
   } else {
     const slices = [];
@@ -225,7 +246,7 @@ function render() {
   }
 }
 
-function trackTable(tracks, flat, offset = 0) {
+function trackTable(tracks, flat, offset = 0, groupArtist = "") {
   const dj = `<th class="c-bpm">BPM</th><th class="c-key">Key</th>`;
   const head = flat
     ? `<tr><th class="c-n">#</th><th>Title</th><th>Artist</th><th>Album</th><th class="c-len">Length</th>${dj}<th class="c-rate">Rating</th><th class="c-plays">Plays</th></tr>`
@@ -234,7 +255,7 @@ function trackTable(tracks, flat, offset = 0) {
   const sel = (t) => (S.sel.has(t.id) ? ` class="sel"` : "");
   const rows = tracks.map((t, i) => flat
     ? `<tr data-id="${t.id}"${sel(t)} draggable="true"><td>${offset + i + 1}</td><td>${esc(t.title)}</td><td>${esc(t.artist)}</td><td>${esc(t.album)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`
-    : `<tr data-id="${t.id}"${sel(t)} draggable="true"><td>${t.track || ""}</td><td>${esc(t.title)}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
+    : `<tr data-id="${t.id}"${sel(t)} draggable="true"><td>${t.track || ""}</td><td>${esc(t.title)}${(() => { const f = featOf(t, groupArtist); return f ? ` <span class="feat">${esc(f)}</span>` : ""; })()}</td><td>${fmt(t.duration)}</td>${djc(t)}<td>${stars(t.rating)}</td><td>${t.plays || ""}</td></tr>`).join("");
   return `<table class="t"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
 }
 
@@ -245,6 +266,7 @@ function selectIds(ids) {
 }
 function paintSelection() {
   document.querySelectorAll("#lib-content tr[data-id]").forEach((r) => r.classList.toggle("sel", S.sel.has(+r.dataset.id)));
+  updateStatusBar();
 }
 function clickRow(e, id) {
   const order = S.visible.map((t) => t.id);
@@ -328,11 +350,17 @@ function fmtLong(sec) {
   return sec >= 86400 ? `${(sec / 86400).toFixed(1)} days` : sec >= 3600 ? `${(sec / 3600).toFixed(1)} hours` : fmt(sec);
 }
 
+// "1,892 songs, 5.6 days, 38.21 GB": the selection when there is one (like
+// iTunes), otherwise what's showing
 function updateStatusBar() {
-  const secs = S.tracks.reduce((a, t) => a + t.duration, 0);
+  const sel = S.sel && S.sel.size > 1 ? [...S.sel].map((id) => S.byId.get(id)).filter(Boolean) : null;
+  const list = sel || (S.visible && S.visible.length && S.source !== "music" ? S.visible : S.tracks);
+  const secs = list.reduce((a, t) => a + t.duration, 0);
+  const bytes = list.reduce((a, t) => a + (t.size || 0), 0);
   const days = secs / 86400;
-  const len = days >= 1 ? `${days.toFixed(1)} days` : `${(secs / 3600).toFixed(1)} hours`;
-  $("status-mid").textContent = `${S.tracks.length.toLocaleString()} songs, ${len}`;
+  const len = days >= 1 ? `${days.toFixed(1)} days` : secs >= 3600 ? `${(secs / 3600).toFixed(1)} hours` : `${Math.round(secs / 60)} minutes`;
+  const size = bytes >= 1e9 ? `${(bytes / 1e9).toFixed(2)} GB` : bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : `${Math.round(bytes / 1e3)} KB`;
+  $("status-mid").textContent = `${sel ? "Selected: " : ""}${list.length.toLocaleString()} ${list.length === 1 ? "song" : "songs"}, ${len}, ${size}`;
 }
 
 // ------------------------------------------------------------ playback
@@ -720,6 +748,7 @@ async function main() {
   initOnline();
   initDjMix();
   initVidPick();
+  initRadio();
   $("btn-mini").onclick = () => invoke("show_mini", { show: true });
   showTab("library");
 
@@ -747,6 +776,14 @@ async function main() {
   listen("tauri://drag-drop", (e) => {
     document.body.classList.remove("drop-glow");
     const paths = (e.payload && e.payload.paths) || [];
+    // an image dropped on Get Info's Artwork tab is the new cover
+    const img = paths.find((p) => /\.(jpe?g|png|webp|gif|bmp)$/i.test(p));
+    if (img && !$("info").hidden && I.tab === "artwork") {
+      invoke("set_cover", { ids: I.ids, scope: I.artScope || "album", data: null, path: img })
+        .then(async (r) => { setStatus(`Cover saved on ${plural(r.updated, "song")}`); artCache.clear(); I.extra = await invoke("track_extra", { ids: I.ids }).catch(() => I.extra); if (!I.multi) I.detail = await invoke("track_info", { id: I.ids[0] }).catch(() => I.detail); drawInfo(); loadTracks(); })
+        .catch((err) => setStatus(String(err)));
+      return;
+    }
     const viz = paths.filter((p) => /\.(milk|frag|glsl|gleamviz|zip|pack)$/i.test(p));
     const music = paths.filter((p) => !viz.includes(p));
     if (viz.length) installVizPaths(viz);

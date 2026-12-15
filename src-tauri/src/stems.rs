@@ -49,7 +49,8 @@ fn cache_dir() -> PathBuf {
 
 pub fn info() -> StemsInfo {
     let s = sing::info();
-    let models = [DRUMS.0, BASS.0].iter().all(|f| dir().join(f).exists());
+    // a model only counts when it's whole (a cut-off download is smaller)
+    let models = [DRUMS.0, BASS.0].iter().all(|f| model_ok(&dir().join(f)));
     StemsInfo {
         supported: s.supported,
         installed: s.supported && s.installed && models,
@@ -67,18 +68,64 @@ pub fn install(net: &crate::online::Net, progress: &dyn Fn(u64, u64)) -> Result<
         sing::install(net, &|d, _| progress(d.min(80_000_000), total))?;
         done = 80_000_000;
     }
+    let _ = net;
     for (file, _) in [DRUMS, BASS] {
         let to = dir().join(file);
-        if !to.exists() {
-            let data = net.bytes(&format!("{MODEL_BASE}{file}")).map_err(|e| format!("couldn't download the {file} model: {e}"))?;
-            let tmp = to.with_extension("part");
-            std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &to).map_err(|e| e.to_string())?;
+        if !model_ok(&to) {
+            let _ = std::fs::remove_file(&to);
+            let base = done;
+            // up to three tries: a download that stops early is tried again
+            let mut last = String::new();
+            for _ in 0..3 {
+                match download_model(&format!("{MODEL_BASE}{file}"), &to, &|n| progress(base + n.min(MODEL_BYTES), total)) {
+                    Ok(()) => {
+                        last.clear();
+                        break;
+                    }
+                    Err(e) => last = e,
+                }
+            }
+            if !last.is_empty() {
+                return Err(format!("couldn't download the {file} model: {last}"));
+            }
         }
         done += MODEL_BYTES;
         progress(done, total);
     }
     Ok(())
+}
+
+/// Whether a model file is all there.
+fn model_ok(p: &Path) -> bool {
+    std::fs::metadata(p).map(|m| m.len() == MODEL_BYTES).unwrap_or(false)
+}
+
+/// Streams a model to a .part file, checks it arrived whole, then puts it
+/// in place (so a cut-off download never looks like a model).
+fn download_model(url: &str, to: &Path, progress: &dyn Fn(u64)) -> Result<(), String> {
+    use std::io::{Read, Write};
+    let agent = ureq::AgentBuilder::new().timeout_connect(std::time::Duration::from_secs(20)).timeout_read(std::time::Duration::from_secs(60)).build();
+    let r = agent.get(url).call().map_err(|e| e.to_string())?;
+    let tmp = to.with_extension("part");
+    let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+    let mut rd = r.into_reader();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut n = 0u64;
+    loop {
+        let k = rd.read(&mut buf).map_err(|e| format!("the download stopped ({e})"))?;
+        if k == 0 {
+            break;
+        }
+        f.write_all(&buf[..k]).map_err(|e| e.to_string())?;
+        n += k as u64;
+        progress(n);
+    }
+    drop(f);
+    if n != MODEL_BYTES {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("the download was incomplete ({:.1} of {:.1} MB)", n as f64 / 1e6, MODEL_BYTES as f64 / 1e6));
+    }
+    std::fs::rename(&tmp, to).map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------ the cache
@@ -152,7 +199,13 @@ pub fn separate(path: &str, progress: &dyn Fn(f32, &str), cancel: &AtomicBool) -
             return Ok(x);
         }
         progress(from, what);
-        let mut s = Separator::load_model(&dir().join(model.0), model.1, what)?;
+        let path = dir().join(model.0);
+        if !model_ok(&path) {
+            // damaged or cut off: take it away so turning Stems Pro on gets it again
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("The {what} model was damaged, so Gleam removed it. Turn Stems Pro off and on to download it again."));
+        }
+        let mut s = Separator::load_model(&path, model.1, what)?;
         let x = s.vocals(&mix, &|p| progress(from + p * 0.3, what), cancel)?;
         write_pcm(&f(name), &x);
         Ok(x)

@@ -85,6 +85,8 @@
       <button class="src" id="src-vidpick" hidden>Music Videos Found <span class="badge" id="vidpick-count"></span></button>
       <button class="src" data-src="moodmap">Mood Sphere</button>
       <button class="src" data-src="rewind">Gleam Rewind</button>
+      <button class="src" data-src="mixtape">Encore DJ Mixtape</button>
+      <button class="src" data-src="radio">Radio</button>
       <button class="src" data-src="dupes">Duplicates</button>
       <button class="src" data-src="review" id="src-review" hidden>Needs Review <span class="badge" id="review-count"></span></button>
       <div class="h h-row">PLAYLISTS <button class="h-add" id="pl-new" title="New playlist" aria-label="New playlist">+</button></div>
@@ -138,6 +140,7 @@
           <span id="crumb">Library <b>›</b> Music <b>›</b> <strong>All Music</strong></span>
           <div class="crumb-btns">
             <button class="sbtn" id="btn-fix" title="Look up covers, years and genres for albums that are missing them">Fix Missing Info…</button>
+            <button class="sbtn" id="btn-albumart" title="Keep albums with guest artists together">Fix Album Artists</button>
             <button class="sbtn" id="btn-add">Add Music…</button>
             <button class="sbtn" id="btn-rescan">Rescan</button>
           </div>
@@ -277,8 +280,21 @@
               <label class="radio"><input type="radio" name="sync-what" value="pl"> Selected playlists</label>
               <div class="sync-pls" id="sync-pls" hidden></div>
             </div>
+            <label class="field sync-conv"><span>Convert while syncing</span><select id="sync-conv">
+              <option value="keep">No, copy songs as they are</option>
+              <option value="aac256">AAC 256 kbps (lossless and high bit rate songs)</option>
+              <option value="aac128">AAC 128 kbps (fits the most)</option>
+              <option value="mp3_256">MP3 256 kbps</option>
+              <option value="alac">Apple Lossless (lossless songs only)</option>
+            </select></label>
+            <p class="muted small" id="sync-conv-note">Your songs on this computer never change. Only the copies on Encore are converted.</p>
             <div class="cap" id="sync-cap"><div class="cap-bar"><i class="cap-used"></i><i class="cap-add"></i></div><div class="muted small" id="sync-sum"></div></div>
             <div class="dj-row"><div class="dj-meter"><div class="bar"><i id="sync-bar"></i></div><div class="muted small" id="sync-status"></div></div><button class="obtn" id="sync-go" disabled>Sync</button></div>
+          </div>
+          <div class="card" id="usb-card">
+            <div class="card-head"><h2>Other music players</h2><button class="sbtn" id="usb-refresh">Look Again</button></div>
+            <p class="lead">Any player that shows up as a USB drive (Sansa, Walkman, Zune-style and other MP3 players). Gleam copies songs into its Music folder, playlists into Playlists, and converts what the player can't play.</p>
+            <div id="usb-list"></div>
           </div>
         </div>
       </section>
@@ -500,6 +516,13 @@
     <div class="dlg-foot"><span class="muted small" style="margin-right:auto">Videos play in YouTube's own player. Gleam links them; it doesn't download from YouTube.</span><button class="sbtn primary" id="vidpick-close">Done</button></div>
   </div>
 </div>
+<div class="modal" id="dupdlg" hidden>
+  <div class="dialog dupdlg" role="dialog" aria-labelledby="dupdlg-title">
+    <div class="dlg-head"><h2 id="dupdlg-title">Remove Duplicates</h2><span class="muted" id="dupdlg-sub"></span></div>
+    <div class="dupdlg-body" id="dupdlg-body"></div>
+    <div class="dlg-foot"><span class="muted small" style="margin-right:auto">The copy marked Keep stays and gets the others' plays and best rating. The rest go to the Trash.</span><button class="sbtn" id="dupdlg-cancel">Cancel</button><button class="sbtn primary" id="dupdlg-go">Move Extras to Trash</button></div>
+  </div>
+</div>
 <!-- right-click menu -->
 <div class="menu" id="ctx" hidden role="menu"></div>
 <!-- get info -->
@@ -532,6 +555,9 @@
 <script src="playlists.js"></script>
 <script src="djmix.js"></script>
 <script src="vidpick.js"></script>
+<script src="mixtape.js"></script>
+<script src="burn.js"></script>
+<script src="radio.js"></script>
 <script src="effects.js"></script>
 <script src="theme.js"></script>
 <script src="menu.js"></script>

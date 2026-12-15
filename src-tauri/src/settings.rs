@@ -45,6 +45,8 @@ pub struct Settings {
     /// the look: Classic White, SunMetal, or a custom theme
     pub theme: serde_json::Value,
     pub custom_themes: Vec<serde_json::Value>,
+    /// USB players' sync settings, by name
+    pub players: serde_json::Value,
     /// look for music videos for songs you add, and offer three to pick from
     pub find_videos: bool,
     /// songs added from this time on (unix seconds) are looked for; set the
@@ -96,6 +98,7 @@ impl Default for Settings {
             custom_themes: Vec::new(),
             dj_feel: "balanced".into(),
             find_videos: true,
+            players: serde_json::json!({}),
             videos_since: 0,
             discogs_token: String::new(),
             genius_token: String::new(),

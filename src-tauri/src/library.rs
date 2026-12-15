@@ -256,3 +256,29 @@ pub fn watch(folders: &[String], changed: Arc<dyn Fn() + Send + Sync>) -> Option
     });
     Some(w)
 }
+
+/// The main artist of a credit: "Daft Punk feat. Pharrell Williams" and
+/// "Daft Punk (feat. Panda Bear)" are both "Daft Punk".
+pub fn primary_artist(a: &str) -> String {
+    let low = a.to_lowercase();
+    let mut cut = a.len();
+    for w in [" feat. ", " feat ", " ft. ", " ft ", " featuring ", " (feat", " [feat", " (ft", " [ft"] {
+        if let Some(i) = low.find(w) {
+            cut = cut.min(i);
+        }
+    }
+    a[..cut].trim().trim_end_matches(',').trim().to_string()
+}
+
+#[cfg(test)]
+mod artist_tests {
+    #[test]
+    fn primary_artists() {
+        use super::primary_artist as p;
+        assert_eq!(p("Daft Punk feat. Pharrell Williams"), "Daft Punk");
+        assert_eq!(p("Daft Punk (feat. Panda Bear)"), "Daft Punk");
+        assert_eq!(p("Simon & Garfunkel"), "Simon & Garfunkel");
+        assert_eq!(p("Drake ft Rihanna"), "Drake");
+        assert_eq!(p("Featured"), "Featured");
+    }
+}

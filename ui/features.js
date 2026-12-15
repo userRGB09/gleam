@@ -19,10 +19,15 @@ function showMenu(x, y, ids, opts = {}) {
     ["Play", "", () => playIds(ids, 0)],
     one ? ["Start Song Radio", "", () => startRadio(ids[0])] : null,
     ["Add to Playlist…", "", () => addToPlaylist(ids)],
+    ["Add to Encore DJ Mixtape", "", () => mixtapeAdd(ids)],
     ["New Playlist from Selection…", "", () => openPlaylistDialog(null, ids)],
     opts.playlist && !(PL.view && PL.view.smart) ? [one ? "Remove from Playlist" : `Remove ${ids.length} Songs from Playlist`, "", () => removeFromPlaylist(opts.playlist, ids)] : null,
     one ? [`Show in ${FOLDER_APP}`, "", () => invoke("reveal", { id: ids[0] })] : null,
     [one ? "Convert…" : `Convert ${ids.length} Songs…`, "", () => openConvert(ids)],
+    null,
+    one ? null : ["Merge Albums…", "", () => mergeAlbums(ids)],
+    ["Fix Album Artists", "", () => fixAlbumArtists(ids)],
+    one ? null : ["Remove Duplicates…", "", () => openDupes(ids)],
     null,
     [one ? "Move to Trash…" : `Move ${ids.length} Songs to Trash…`, "", () => trashAsk(ids)],
   ];
@@ -72,6 +77,45 @@ async function trashAsk(ids) {
 
 function setStatus(text) { $("status-left").textContent = text; }
 
+// ------------------------------------------------------------ albums
+// Puts songs from several "albums" (spellings, deluxe editions, guest
+// artists) on one album, in the files themselves.
+async function mergeAlbums(ids) {
+  const ts = ids.map((id) => S.byId.get(id)).filter(Boolean);
+  const count = (f) => { const m = new Map(); for (const t of ts) { const v = f(t); if (v) m.set(v, (m.get(v) || 0) + 1); } return [...m.entries()].sort((a, b) => b[1] - a[1]).map((x) => x[0]); };
+  const albums = count((t) => t.album), artists = count((t) => artistOf(t));
+  const ok = await new Promise((res) => {
+    $("confirm").hidden = false;
+    $("cf-title").textContent = `Merge ${plural(ts.length, "song")} into one album`;
+    $("cf-text").innerHTML = `<label class="field"><span>Album</span><input id="mg-album" list="mg-albums" value="${esc(albums[0] || "")}"></label>
+      <label class="field"><span>Album Artist</span><input id="mg-artist" list="mg-artists" value="${esc(artists[0] || "")}"></label>
+      <datalist id="mg-albums">${albums.map((a) => `<option value="${esc(a)}">`).join("")}</datalist><datalist id="mg-artists">${[...artists, "Various Artists"].map((a) => `<option value="${esc(a)}">`).join("")}</datalist>
+      <p class="muted small">Each song keeps its own artist (guests show as “feat.”). Saved into the files, so Encore shows one album too.</p>`;
+    $("cf-yes").textContent = "Merge";
+    const done = (v) => { $("confirm").hidden = true; $("cf-yes").textContent = "OK"; res(v ? { album: $("mg-album").value.trim(), album_artist: $("mg-artist").value.trim() } : null); };
+    $("cf-yes").onclick = () => done(true);
+    $("cf-no").onclick = () => done(false);
+  });
+  if (!ok || !ok.album) return;
+  const fields = { album: ok.album, album_artist: ok.album_artist };
+  if (ok.album_artist === "Various Artists") fields.compilation = "1";
+  setStatus("Merging…");
+  try {
+    const r = await invoke("edit_tracks", { ids, fields, rating: null, resetPlays: false });
+    setStatus(`Merged ${plural(r.updated, "song")} into “${ok.album}”${r.errors.length ? `. Couldn't change: ${r.errors.join("; ")}` : ""}`);
+    await loadTracks();
+  } catch (e) { setStatus(String(e)); }
+}
+
+async function fixAlbumArtists(ids) {
+  setStatus("Filling in album artists…");
+  try {
+    const r = await invoke("fix_album_artists", { ids: ids && ids.length ? ids : null });
+    setStatus(r.updated ? `Set the album artist on ${plural(r.updated, "song")}, so their albums stay together` : "Every album already has its album artist.");
+    await loadTracks();
+  } catch (e) { setStatus(String(e)); }
+}
+
 // ------------------------------------------------------------ Get Info
 const I = { ids: [], tab: "summary", detail: null, prop: null, release: null, busy: false, opts: { info: true, artwork: true, lyrics: true } };
 
@@ -90,9 +134,14 @@ async function openInfo(ids, tab) {
   $("info-sub").textContent = I.multi ? `${album.artist ? album.artist + " · " : ""}${plural(ids.length, "song")}` : `${t.artist} · ${fmt(t.duration)}${t.format ? " · " + t.format : ""}${t.bitrate ? " " + t.bitrate + " kbps" : ""}`;
   $("info-art").innerHTML = `<div class="ph">♪</div>`;
   artFor(ids[0], 120).then((u) => { if (u && I.ids === ids) $("info-art").innerHTML = `<img src="${u}" alt="">`; });
+  I.changes = {};
+  I.rating = null;
+  I.resetPlays = false;
+  I.lyricsEdit = null;
   if (!I.multi) {
     I.detail = await invoke("track_info", { id: ids[0] }).catch(() => null);
   }
+  I.extra = await invoke("track_extra", { ids }).catch(() => []);
   drawInfo();
   if (I.tab === "lookup") runLookup();
 }
@@ -105,8 +154,8 @@ function albumOf(ids) {
 
 function drawInfo() {
   const tabs = I.multi
-    ? [["info", "Info"], ["lookup", "Look Up"]]
-    : [["summary", "Summary"], ["info", "Info"], ["lookup", "Look Up"], ["lyrics", "Lyrics"], ["artwork", "Artwork"], ["dj", "DJ"]];
+    ? [["info", "Details"], ["artwork", "Artwork"], ["sorting", "Sorting"], ["lookup", "Look Up"]]
+    : [["summary", "Summary"], ["info", "Details"], ["artwork", "Artwork"], ["lyrics", "Lyrics"], ["sorting", "Sorting"], ["file", "File"], ["lookup", "Look Up"], ["dj", "DJ"]];
   $("info-tabs").innerHTML = tabs.map(([k, n]) => `<button role="tab" data-t="${k}" class="${I.tab === k ? "on" : ""}">${n}</button>`).join("");
   $("info-tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => {
     I.tab = b.dataset.t;
@@ -117,7 +166,7 @@ function drawInfo() {
   $("info-credits").textContent = I.tab === "lookup" ? CREDITS : "";
   $("info-ok").textContent = I.tab === "lookup" ? "Apply Changes" : "OK";
   $("info-ok").disabled = I.tab === "lookup" && (!I.prop || !I.prop.release || I.busy);
-  ({ summary: drawSummary, info: drawEdit, lookup: drawLookup, lyrics: drawLyrics, artwork: drawArtwork, dj: drawDj }[I.tab])(body);
+  ({ summary: drawSummary, info: drawEdit, lookup: drawLookup, lyrics: drawLyrics, artwork: drawArtwork, sorting: drawSorting, file: drawFile, dj: drawDj }[I.tab])(body);
 }
 
 function drawSummary(body) {
@@ -141,51 +190,125 @@ function drawSummary(body) {
     </dl></div>`;
 }
 
-function editFields(vals, multi) {
-  const f = (k, label, v, extra = "") => `<label class="field"><span>${label}</span><input data-k="${k}" value="${esc(v ?? "")}" ${extra}></label>`;
-  if (multi) {
-    return `<p class="muted" style="margin-top:0">Changes here apply to all ${plural(I.ids.length, "song")}. Leave a field empty to keep each song's own.</p>
-      ${f("album", "Album", vals.album)}${f("album_artist", "Album Artist", vals.album_artist)}
-      <div class="field-row">${f("genre", "Genre", vals.genre)}${f("year", "Year", vals.year || "", 'inputmode="numeric"')}</div>`;
+// What every selected song says for a field: the value, or MIXED.
+const MIXED = Symbol("mixed");
+function fieldValue(k) {
+  const vals = I.ids.map((id) => {
+    const t = S.byId.get(id) || {};
+    const x = (I.extra || []).find((e) => e.id === id) || {};
+    const v = k in x ? x[k] : t[k];
+    return v == null || v === 0 ? "" : v;
+  });
+  return vals.every((v) => String(v) === String(vals[0])) ? vals[0] : MIXED;
+}
+
+function editInput(k, label, opts = {}) {
+  const v = k in I.changes ? I.changes[k] : fieldValue(k);
+  const mixed = v === MIXED;
+  const cls = opts.cls ? ` ${opts.cls}` : "";
+  const list = opts.list ? ` list="${opts.list}"` : "";
+  const num = opts.num ? ' inputmode="numeric"' : "";
+  if (opts.area) return `<label class="field${cls}"><span>${label}</span><textarea data-k="${k}" rows="3" placeholder="${mixed ? "Mixed" : ""}">${mixed ? "" : esc(String(v))}</textarea></label>`;
+  return `<label class="field${cls}"><span>${label}</span><input data-k="${k}" value="${mixed ? "" : esc(String(v))}" placeholder="${mixed ? "Mixed" : ""}"${list}${num}></label>`;
+}
+
+function wireEdits(body) {
+  body.querySelectorAll("[data-k]").forEach((el) => {
+    const k = el.dataset.k;
+    if (el.type === "checkbox") el.onchange = () => { I.changes[k] = el.checked ? "1" : "0"; el.indeterminate = false; };
+    else el.oninput = () => { I.changes[k] = el.value; el.classList.add("edited"); };
+  });
+}
+
+function genreList() {
+  if (!$("genre-list")) {
+    const g = new Map();
+    for (const t of S.tracks) if (t.genre) g.set(t.genre, (g.get(t.genre) || 0) + 1);
+    const common = ["Alternative", "Ambient", "Blues", "Classical", "Country", "Dance", "Electronic", "Folk", "Hip-Hop/Rap", "Indie", "Jazz", "Latin", "Metal", "Pop", "R&B/Soul", "Reggae", "Rock", "Soundtrack", "Singer/Songwriter", "World"];
+    const all = [...new Set([...[...g.keys()].sort((a, b) => g.get(b) - g.get(a)), ...common])];
+    document.body.insertAdjacentHTML("beforeend", `<datalist id="genre-list">${all.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`);
   }
-  return `${f("title", "Name", vals.title)}${f("artist", "Artist", vals.artist)}
-    <div class="field-row">${f("album", "Album", vals.album)}${f("album_artist", "Album Artist", vals.album_artist)}</div>
-    <div class="field-row">${f("genre", "Genre", vals.genre)}${f("year", "Year", vals.year || "", 'inputmode="numeric"')}</div>
-    <div class="field-row">${f("track", "Track", vals.track || "", 'inputmode="numeric"')}${f("track_total", "of", vals.track_total || "", 'inputmode="numeric"')}
-    ${f("disc", "Disc", vals.disc || "", 'inputmode="numeric"')}${f("disc_total", "of", vals.disc_total || "", 'inputmode="numeric"')}</div>`;
+  return "genre-list";
 }
 
 function drawEdit(body) {
-  if (I.multi) {
-    const a = albumOf(I.ids);
-    body.innerHTML = `<div style="max-width:560px">${editFields({ album: a.album, album_artist: a.artist, genre: a.genre, year: a.year }, true)}</div>`;
-  } else {
-    const t = I.detail?.track || S.byId.get(I.ids[0]);
-    body.innerHTML = `<div style="max-width:620px">${editFields(t, false)}</div>`;
-  }
+  const comp = "compilation" in I.changes ? I.changes.compilation === "1" : fieldValue("compilation");
+  const rating = I.rating != null ? I.rating : fieldValue("rating");
+  const stars = rating === MIXED ? -1 : +rating || 0;
+  const plays = I.multi ? null : (S.byId.get(I.ids[0]) || {}).plays || 0;
+  body.innerHTML = `<div class="gi-grid">
+    ${I.multi ? `<p class="muted gi-wide" style="margin:0">Changes apply to all ${plural(I.ids.length, "song")}. Fields that say Mixed keep each song's own unless you type in them.</p>` : ""}
+    ${I.multi ? "" : editInput("title", "Name", { cls: "gi-wide" })}
+    ${editInput("artist", "Artist", { cls: "gi-wide" })}
+    ${editInput("album", "Album")}${editInput("album_artist", "Album Artist")}
+    ${editInput("composer", "Composer")}${editInput("grouping", "Grouping")}
+    ${editInput("genre", "Genre", { list: genreList() })}${editInput("year", "Year", { num: true })}
+    <div class="gi-pair">${I.multi ? "" : editInput("track", "Track", { num: true })}${editInput("track_total", "of", { num: true })}</div>
+    <div class="gi-pair">${editInput("disc", "Disc", { num: true })}${editInput("disc_total", "of", { num: true })}</div>
+    <label class="radio gi-wide"><input type="checkbox" data-k="compilation" id="gi-comp" ${comp === true ? "checked" : ""}> Album is a compilation of songs by various artists</label>
+    <div class="field"><span>Rating</span><div class="gi-stars" id="gi-stars">${[1, 2, 3, 4, 5].map((n) => `<button data-n="${n}" class="${n <= stars ? "on" : ""}" aria-label="${n} stars">★</button>`).join("")}${stars === -1 ? `<span class="muted small">Mixed</span>` : ""}</div></div>
+    ${editInput("bpm", "BPM", { num: true })}
+    ${editInput("comment", "Comments", { cls: "gi-wide", area: true })}
+    ${plays != null ? `<div class="gi-plays gi-wide"><span>Play count: <b id="gi-plays">${I.resetPlays ? 0 : plays}</b></span><button class="sbtn" id="gi-reset">Reset</button></div>` : ""}
+  </div>`;
+  if (comp === MIXED) $("gi-comp").indeterminate = true;
+  wireEdits(body);
+  $("gi-stars").querySelectorAll("button").forEach((b) => (b.onclick = () => {
+    const n = +b.dataset.n;
+    I.rating = I.rating === n ? 0 : n;
+    drawEdit(body);
+  }));
+  if ($("gi-reset")) $("gi-reset").onclick = () => { I.resetPlays = true; $("gi-plays").textContent = "0"; };
 }
 
-function readFields(root) {
-  const out = {};
-  root.querySelectorAll("input[data-k]").forEach((i) => (out[i.dataset.k] = i.value.trim()));
-  return out;
+function drawSorting(body) {
+  body.innerHTML = `<div class="gi-grid">
+    <p class="muted gi-wide" style="margin:0">How songs sort in lists, when it isn't how they're spelled: “Beatles, The”, or a name sorted by its surname.</p>
+    ${I.multi ? "" : editInput("sort_title", "Sort Name", { cls: "gi-wide" })}
+    ${editInput("sort_artist", "Sort Artist")}${editInput("sort_album_artist", "Sort Album Artist")}
+    ${editInput("sort_album", "Sort Album", { cls: "gi-wide" })}
+  </div>`;
+  wireEdits(body);
 }
 
-const NUM = ["year", "track", "track_total", "disc", "disc_total"];
-function toTags(v, base) {
-  const t = { title: "", artist: "", album: "", album_artist: "", genre: "", year: 0, track: 0, track_total: 0, disc: 0, disc_total: 0, ...base };
-  for (const [k, val] of Object.entries(v)) t[k] = NUM.includes(k) ? parseInt(val, 10) || 0 : val;
-  return t;
+function drawFile(body) {
+  const d = I.detail, x = (I.extra || [])[0] || {};
+  if (!d) { body.innerHTML = `<div class="busy">Couldn't read this song.</div>`; return; }
+  const t = d.track;
+  const size = t.size > 1073741824 ? `${(t.size / 1073741824).toFixed(2)} GB` : t.size > 1048576 ? `${(t.size / 1048576).toFixed(1)} MB` : `${Math.round(t.size / 1024)} KB`;
+  const ch = x.channels === 1 ? "Mono" : x.channels === 2 ? "Stereo" : x.channels ? `${x.channels} channels` : "";
+  const lossless = /FLAC|ALAC|WAV|AIFF/i.test(t.format || "");
+  body.innerHTML = `<dl class="kv">
+    <dt>Kind</dt><dd>${esc(t.format || "Audio file")}${lossless ? " (lossless)" : ""}</dd>
+    <dt>Bit rate</dt><dd>${t.bitrate ? `${t.bitrate} kbps` : "—"}</dd>
+    <dt>Sample rate</dt><dd>${x.sample_rate ? `${(x.sample_rate / 1000).toFixed(1)} kHz` : "—"}${x.bits ? `, ${x.bits}-bit` : ""}</dd>
+    <dt>Channels</dt><dd>${ch || "—"}</dd>
+    <dt>Length</dt><dd>${fmt(t.duration)}</dd>
+    <dt>Size</dt><dd>${size}</dd>
+    <dt>Tags</dt><dd>${esc(x.tag_kind || "none")}</dd>
+    <dt>File</dt><dd>${esc(d.file)}</dd>
+    <dt>Where</dt><dd>${esc(d.folder)}</dd>
+  </dl>
+  <button class="sbtn" id="gi-reveal">Show in ${FOLDER_APP}</button>`;
+  $("gi-reveal").onclick = () => invoke("reveal", { id: t.id });
 }
 
 async function saveEdit() {
-  const v = readFields($("info-body"));
-  if (I.multi) {
-    for (const id of I.ids) await invoke("save_track_info", { id, tags: toTags(v) });
-  } else {
-    await invoke("save_track_info", { id: I.ids[0], tags: toTags(v) });
+  const fields = { ...I.changes };
+  // Mixed fields left blank stay as they are
+  for (const [k, v] of Object.entries(fields)) if (I.multi && v === "" && fieldValue(k) === MIXED) delete fields[k];
+  const any = Object.keys(fields).length || I.rating != null || I.resetPlays;
+  if (any) {
+    try {
+      const r = await invoke("edit_tracks", { ids: I.ids, fields, rating: I.rating, resetPlays: I.resetPlays });
+      setStatus(r.errors.length ? `Saved ${plural(r.updated, "song")}. Couldn't change: ${r.errors.join("; ")}` : `Saved ${plural(r.updated, "song")}`);
+    } catch (e) { setStatus(String(e)); return false; }
   }
-  setStatus("Saved");
+  if (I.lyricsEdit != null && !I.multi) {
+    try { await invoke("save_lyrics", { id: I.ids[0], text: I.lyricsEdit }); } catch (e) { setStatus(String(e)); return false; }
+  }
+  if (any) await loadTracks();
+  return true;
 }
 
 // ---------- Look Up
@@ -309,24 +432,72 @@ async function applyLookup() {
 // ---------- other tabs
 function drawLyrics(body) {
   const d = I.detail;
-  const text = (d?.lyrics || "")
-    .replace(/^\[(ar|al|ti|by|length|offset):.*\]\n?/gm, "")
-    .replace(/\[\d+:\d+(\.\d+)?\]\s?/g, "");
-  body.innerHTML = text
-    ? `<h3>${d.timed_lyrics ? "Timed lyrics" : "Lyrics"}</h3><div class="lyrics-box">${esc(text)}</div>
-       ${d.timed_lyrics ? `<p class="muted small">These are timed, so Sing on Encore can follow along.</p>` : ""}`
-    : `<div class="busy" style="flex-direction:column"><b>No lyrics yet.</b><span>Look Up finds lyrics on LRCLIB.</span>
-       <button class="sbtn" id="ly-go">Look Up Lyrics…</button></div>`;
-  const go = $("ly-go");
-  if (go) go.onclick = () => { I.tab = "lookup"; drawInfo(); runLookup(); };
+  const text = I.lyricsEdit != null ? I.lyricsEdit : (d?.lyrics || "");
+  body.innerHTML = `<div class="gi-lyrics">
+    <textarea id="gi-lyr" spellcheck="false" placeholder="Type or paste the words. Lines starting with a time like [01:23.45] are timed, for Sing.">${esc(text)}</textarea>
+    <div class="gi-row"><span class="muted small">${d?.timed_lyrics ? "Timed lyrics: saved as an .lrc file next to the song, so Sing follows along on Encore too." : "Plain lyrics are saved inside the song file."}</span><span class="grow"></span><button class="sbtn" id="ly-go">Find Lyrics Online…</button></div>
+  </div>`;
+  $("gi-lyr").oninput = (e) => (I.lyricsEdit = e.target.value);
+  $("ly-go").onclick = () => { I.tab = "lookup"; drawInfo(); runLookup(); };
 }
 
 function drawArtwork(body) {
   const d = I.detail;
-  body.innerHTML = `<div class="summary"><div class="big-art">${d?.art ? `<img src="${d.art}" alt="">` : `<div class="ph">♪</div>`}</div>
-    <div><h3>Album cover</h3><p class="muted">${d?.art ? "Gleam and Encore show this cover." : "This song has no cover yet."}</p>
-    <button class="sbtn" id="art-go">Find Cover Online…</button></div></div>`;
-  $("art-go").onclick = () => { I.tab = "lookup"; drawInfo(); runLookup(); };
+  const any = (I.extra || []).some((x) => x.has_art);
+  const album = albumOf(I.ids).album;
+  I.artScope = I.artScope || "album";
+  body.innerHTML = `<div class="gi-art">
+    <div class="gi-drop" id="gi-drop" tabindex="0" title="Drop an image here, or paste one">${d?.art ? `<img src="${d.art}" alt="">` : `<div class="ph">♪</div>`}<span>Drop or paste an image</span></div>
+    <div class="gi-art-side">
+      <h3>Cover</h3>
+      <div class="seg" id="gi-scope"><button data-s="album" class="${I.artScope === "album" ? "on" : ""}">Whole album${album ? `: ${esc(album)}` : ""}</button><button data-s="songs" class="${I.artScope === "songs" ? "on" : ""}">${I.multi ? "Just these songs" : "Just this song"}</button></div>
+      <p class="muted small" id="gi-scope-note">${I.artScope === "album" ? "Every song on the album gets this cover, and a cover.jpg goes in its folder for Encore." : "Only the selected song" + (I.multi ? "s get" : " gets") + " this cover, like a single's own art."}</p>
+      <div class="gi-row"><button class="sbtn" id="gi-pick">Choose Image…</button><button class="sbtn" id="gi-paste">Paste</button><button class="sbtn" id="gi-find">Find Online…</button>${any ? `<button class="sbtn" id="gi-rm">Remove</button>` : ""}</div>
+    </div></div>`;
+  body.querySelectorAll("#gi-scope button").forEach((b) => (b.onclick = () => { I.artScope = b.dataset.s; drawArtwork(body); }));
+  const apply = async (args) => {
+    setStatus("Saving the cover…");
+    try {
+      const r = await invoke("set_cover", { ids: I.ids, scope: I.artScope, data: null, path: null, ...args });
+      setStatus(`Cover saved on ${plural(r.updated, "song")}${r.errors.length ? `. Couldn't change: ${r.errors.join("; ")}` : ""}`);
+      artCache.clear();
+      if (!I.multi) I.detail = await invoke("track_info", { id: I.ids[0] }).catch(() => I.detail);
+      I.extra = await invoke("track_extra", { ids: I.ids }).catch(() => I.extra);
+      $("info-art").innerHTML = I.detail && I.detail.art ? `<img src="${I.detail.art}" alt="">` : $("info-art").innerHTML;
+      if (I.tab === "artwork") drawArtwork(body);
+      loadTracks();
+    } catch (e) { setStatus(String(e)); }
+  };
+  const fromBlob = (blob) => { const r = new FileReader(); r.onload = () => apply({ data: r.result }); r.readAsDataURL(blob); };
+  $("gi-pick").onclick = async () => {
+    let p;
+    try { p = await invoke("plugin:dialog|open", { options: { multiple: false, filters: [{ name: "Images", extensions: ["jpg", "jpeg", "png", "webp", "gif", "bmp"] }] } }); } catch (e) { return; }
+    if (p) apply({ path: Array.isArray(p) ? p[0] : p });
+  };
+  $("gi-paste").onclick = async () => {
+    try {
+      const items = await navigator.clipboard.read();
+      for (const it of items) { const type = it.types.find((t) => t.startsWith("image/")); if (type) return fromBlob(await it.getType(type)); }
+      setStatus("There's no image on the clipboard.");
+    } catch (e) { setStatus("Copy an image first, then press Paste (or press " + MOD + "V here)."); }
+  };
+  $("gi-find").onclick = () => { I.tab = "lookup"; drawInfo(); runLookup(); };
+  if ($("gi-rm")) $("gi-rm").onclick = async () => {
+    const r = await invoke("remove_cover", { ids: I.ids, scope: I.artScope }).catch((e) => setStatus(String(e)));
+    if (r) { setStatus(`Removed the cover from ${plural(r.updated, "song")}`); artCache.clear(); I.extra = await invoke("track_extra", { ids: I.ids }).catch(() => I.extra); if (!I.multi) I.detail = await invoke("track_info", { id: I.ids[0] }).catch(() => I.detail); drawArtwork(body); loadTracks(); }
+  };
+  const drop = $("gi-drop");
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => {
+    e.preventDefault(); drop.classList.remove("over");
+    const f = [...(e.dataTransfer.files || [])].find((x) => x.type.startsWith("image/"));
+    if (f) fromBlob(f);
+  };
+  drop.onpaste = (e) => {
+    const f = [...(e.clipboardData.files || [])].find((x) => x.type.startsWith("image/"));
+    if (f) { e.preventDefault(); fromBlob(f); }
+  };
 }
 
 function drawDj(body) {
@@ -395,6 +566,47 @@ function renderReview(el) {
 }
 
 // ------------------------------------------------------------ duplicates
+// Remove Duplicates… from the right-click menu: the same check as the
+// Duplicates page, on just the songs picked, in a dialog.
+async function openDupes(ids) {
+  $("dupdlg").hidden = false;
+  $("dupdlg-sub").textContent = "";
+  $("dupdlg-go").disabled = true;
+  const body = $("dupdlg-body");
+  body.innerHTML = `<div class="busy"><div class="spin"></div>Comparing ${plural(ids.length, "song")}…</div>`;
+  let groups;
+  try { groups = await invoke("find_duplicates_in", { ids }); } catch (e) { body.innerHTML = `<p>${esc(String(e))}</p>`; return; }
+  const keep = new Map(groups.map((g, i) => [i, g.keep]));
+  const skip = new Set();
+  const draw = () => {
+    if (!groups.length) { body.innerHTML = `<p class="muted">No duplicates among these songs.</p>`; return; }
+    const n = groups.reduce((a, g, i) => a + (skip.has(i) ? 0 : g.tracks.length - 1), 0);
+    $("dupdlg-sub").textContent = `${plural(groups.length, "song")} with extra copies`;
+    $("dupdlg-go").textContent = `Move ${plural(n, "Extra Copy", "Extra Copies")} to Trash`;
+    $("dupdlg-go").disabled = !n;
+    body.innerHTML = groups.map((g, i) => `<div class="dupe${skip.has(i) ? " off" : ""}"><div class="dupe-h"><label><input type="checkbox" data-skip="${i}" ${skip.has(i) ? "" : "checked"}> <b>${esc(g.tracks[0].title)}</b></label><span>${esc(g.tracks[0].artist)} · ${esc(g.reason)}</span></div>
+      ${g.tracks.map((t) => `<div class="dupe-row${t.id === keep.get(i) ? " keep" : ""}">
+        <label><input type="radio" name="dd${i}" value="${t.id}" ${t.id === keep.get(i) ? "checked" : ""}> Keep</label>
+        <div><div>${esc(t.album)} <span class="muted">· ${fmt(t.duration)}${t.plays ? ` · ${plural(t.plays, "play")}` : ""}</span></div><div class="path" title="${esc(t.path)}">&lrm;${esc(t.path)}&lrm;</div></div>
+        <div class="q">${esc(t.quality)}${t.has_art ? "" : ` <span class="muted">· no cover</span>`}</div>
+        <div class="muted">${(t.size / 1048576).toFixed(1)} MB</div></div>`).join("")}</div>`).join("");
+    body.querySelectorAll("input[type=radio]").forEach((r) => (r.onchange = () => { keep.set(+r.name.slice(2), +r.value); draw(); }));
+    body.querySelectorAll("[data-skip]").forEach((c) => (c.onchange = () => { c.checked ? skip.delete(+c.dataset.skip) : skip.add(+c.dataset.skip); draw(); }));
+  };
+  draw();
+  $("dupdlg-cancel").onclick = () => ($("dupdlg").hidden = true);
+  $("dupdlg-go").onclick = async () => {
+    const pairs = groups.map((g, i) => [keep.get(i), g.tracks.filter((t) => t.id !== keep.get(i)).map((t) => t.id)]).filter((_, i) => !skip.has(i));
+    $("dupdlg-go").disabled = true;
+    try {
+      const r = await invoke("resolve_duplicates", { groups: pairs });
+      setStatus(r.failed.length ? `Moved ${r.trashed}. Couldn't move: ${r.failed.join(", ")}` : `Moved ${plural(r.trashed, "extra copy", "extra copies")} to the Trash`);
+      $("dupdlg").hidden = true;
+      S.sel.clear();
+    } catch (e) { setStatus(String(e)); $("dupdlg-go").disabled = false; }
+  };
+}
+
 async function renderDupes(el) {
   el.innerHTML = `<div class="busy"><div class="spin"></div>Looking for songs that are in your library more than once…</div>`;
   let groups;
@@ -482,10 +694,10 @@ function wireFeatures() {
   $("info-cancel").onclick = closeInfo;
   $("info-ok").onclick = async () => {
     if (I.tab === "lookup") return applyLookup();
-    if (I.tab === "info") await saveEdit();
-    closeInfo();
+    if (await saveEdit()) closeInfo();
   };
   $("btn-fix").onclick = fixMissing;
+  $("btn-albumart").onclick = () => fixAlbumArtists(null);
   $("dj-analyze").onclick = () => (S.djRunning ? invoke("dj_stop") : startDj(null));
   $("dev-refresh").onclick = renderSync;
   $("enc-prep").onclick = async () => {
